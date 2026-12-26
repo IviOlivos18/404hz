@@ -1,0 +1,27 @@
+[package]
+name = "hz404-core"
+version = "1.0.0"
+edition = "2021"
+description = "Motor de 404 Hz: abre, remuestrea y analiza pistas"
+
+[lib]
+name = "hz404_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hz404-core"
+path = "src/main.rs"
+
+[features]
+# Solo para la app nativa: M4A/MP4, recortando el arranque del códec según la lista de edición del archivo.
+mp4 = ["symphonia/aac", "symphonia/alac", "symphonia/isomp4"]
+
+[dependencies]
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "all-meta", "mp3", "flac", "vorbis", "pcm", "adpcm", "ogg", "wav", "aiff"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

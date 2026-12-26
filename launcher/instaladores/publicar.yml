@@ -1,0 +1,11 @@
+# Viaja en la rama «publicar» junto a los archivos ya firmados y los convierte en una versión de Releases.
+name: Publicar
+on: { push: { branches: [publicar] } }
+permissions: { contents: write }
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release create "v$(cat version.txt)" archivos/* --target main --title "404 Hz $(cat version.txt)" --notes-file notas.md --latest

@@ -1,0 +1,199 @@
+//! Piezas de sonido: reproductor de cada plato, filtros, efectos y sampler. Traducción de worklet.js y engine.js.
+use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
+
+pub struct Pcm { pub l: Vec<f32>, pub r: Vec<f32> }
+pub type S = [f32; 2];
+
+/// Valor que se mueve suave hacia su destino, para que ningún control haga clic.
+#[derive(Clone, Copy)]
+pub struct Smooth { pub v: f32, pub to: f32, k: f32 }
+impl Smooth {
+    pub fn new(v: f32, sr: f32, secs: f32) -> Self { Self { v, to: v, k: 1.0 - (-1.0 / (sr * secs)).exp() } }
+    #[inline] pub fn next(&mut self) -> f32 { self.v += (self.to - self.v) * self.k; self.v }
+    pub fn skip(&mut self, n: usize) -> f32 { self.v += (self.to - self.v) * (1.0 - (1.0 - self.k).powi(n as i32)); self.v }
+}
+
+#[derive(Clone, Copy)]
+pub enum Shape { LowShelf, Peak, HighShelf, Low, High, AllPass }
+#[derive(Clone, Copy, Default)]
+pub struct Biquad { b: [f64; 3], a: [f64; 2], z: [[f64; 2]; 2] }
+impl Biquad {
+    pub fn set(&mut self, shape: Shape, f: f32, q: f32, db: f32, sr: f32) {
+        let (f, q, db, sr) = (f as f64, q as f64, db as f64, sr as f64);
+        let w = std::f64::consts::TAU * f.clamp(5.0, sr * 0.49) / sr; let (s, c) = w.sin_cos(); let a = 10f64.powf(db / 40.0);
+        let al = match shape { Shape::Low | Shape::High => s / (2.0 * 10f64.powf(q / 20.0)), Shape::LowShelf | Shape::HighShelf => s / 2.0 * 2f64.sqrt(), _ => s / (2.0 * q) };
+        let k = 2.0 * a.sqrt() * al;
+        let (b, a) = match shape {
+            Shape::Low => ([(1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0], [1.0 + al, -2.0 * c, 1.0 - al]),
+            Shape::High => ([(1.0 + c) / 2.0, -1.0 - c, (1.0 + c) / 2.0], [1.0 + al, -2.0 * c, 1.0 - al]),
+            Shape::AllPass => ([1.0 - al, -2.0 * c, 1.0 + al], [1.0 + al, -2.0 * c, 1.0 - al]),
+            Shape::Peak => ([1.0 + al * a, -2.0 * c, 1.0 - al * a], [1.0 + al / a, -2.0 * c, 1.0 - al / a]),
+            Shape::LowShelf => ([a * ((a + 1.0) - (a - 1.0) * c + k), 2.0 * a * ((a - 1.0) - (a + 1.0) * c), a * ((a + 1.0) - (a - 1.0) * c - k)], [(a + 1.0) + (a - 1.0) * c + k, -2.0 * ((a - 1.0) + (a + 1.0) * c), (a + 1.0) + (a - 1.0) * c - k]),
+            Shape::HighShelf => ([a * ((a + 1.0) + (a - 1.0) * c + k), -2.0 * a * ((a - 1.0) + (a + 1.0) * c), a * ((a + 1.0) + (a - 1.0) * c - k)], [(a + 1.0) - (a - 1.0) * c + k, 2.0 * ((a - 1.0) - (a + 1.0) * c), (a + 1.0) - (a - 1.0) * c - k]),
+        };
+        self.b = b.map(|x| x / a[0]); self.a = [a[1] / a[0], a[2] / a[0]];
+    }
+    #[inline] pub fn run(&mut self, x: S) -> S {
+        let mut out = [0.0; 2];
+        for c in 0..2 {
+            let z = &mut self.z[c]; let x = x[c] as f64; let y = self.b[0] * x + z[0];
+            z[0] = self.b[1] * x - self.a[0] * y + z[1] + 1e-30; z[1] = self.b[2] * x - self.a[1] * y; out[c] = y as f32;
+        }
+        out
+    }
+}
+
+const H: usize = 1024; // salto de grano del bloqueo de tono
+const SEARCH: isize = 480; const FINE: isize = 5; const STRIDE: isize = 8; const REF: usize = 64; const MARGIN: isize = SEARCH + FINE;
+const CAND: usize = 2 * MARGIN as usize + (REF - 1) * STRIDE as usize + 1;
+
+/// Velocidad variable, scratch, loops exactos a la muestra y bloqueo de tono (WSOLA).
+pub struct Player {
+    pub pcm: Option<Arc<Pcm>>, pub pos: f64, pub v: f64, pub rate: f64, pub playing: bool, pub scr: bool, pub target: f64, pub lp: Option<(f64, f64)>, pub keylock: bool, pub ended: bool,
+    i: usize, gp: isize, gc: isize, grains: bool, silent: bool, jump: bool, o: S, last: S, window: Box<[f32; H]>, reference: [f32; REF], cand: Box<[f32; CAND]>,
+}
+impl Player {
+    pub fn new() -> Self {
+        Self { pcm: None, pos: 0.0, v: 0.0, rate: 1.0, playing: false, scr: false, target: 0.0, lp: None, keylock: true, ended: false, i: 0, gp: 0, gc: 0, grains: false, silent: true, jump: false, o: [0.0; 2], last: [0.0; 2],
+            window: Box::new(std::array::from_fn(|i| 0.5 - 0.5 * (PI * i as f32 / H as f32).cos())), reference: [0.0; REF], cand: Box::new([0.0; CAND]) }
+    }
+    /// Devuelve el audio anterior, para liberarlo fuera del hilo de sonido.
+    pub fn load(&mut self, pcm: Option<Arc<Pcm>>) -> Option<Arc<Pcm>> {
+        self.pos = 0.0; self.v = 0.0; self.playing = false; self.scr = false; self.lp = None; self.rate = 1.0; self.cut(); std::mem::replace(&mut self.pcm, pcm)
+    }
+    pub fn len(&self) -> f64 { self.pcm.as_ref().map_or(0.0, |p| p.l.len() as f64) }
+    fn cut(&mut self) { self.jump = true; self.grains = false; }
+    pub fn seek(&mut self, p: f64) { self.pos = p.clamp(0.0, (self.len() - 1.0).max(0.0)); self.cut(); if self.lp.is_some_and(|(s, e)| self.pos < s || self.pos >= e) { self.lp = None; } }
+    pub fn shift(&mut self, d: f64) { self.pos = (self.pos + d).max(0.0); self.cut(); }
+    pub fn scratch(&mut self, on: bool) { if on && !self.scr { self.target = self.pos; } self.scr = on; }
+    pub fn drag(&mut self, d: f64) { self.target = (self.target + d).clamp(0.0, (self.len() - 1.0).max(0.0)); }
+    #[inline] fn wrap(lp: Option<(f64, f64)>, k: isize) -> isize {
+        match lp { Some((s, e)) if k as f64 >= e && (k as f64) < e + 4.0 * H as f64 => (s + (k as f64 - e) % (e - s)) as isize, _ => k }
+    }
+    #[inline] fn at(p: &Pcm, lp: Option<(f64, f64)>, k: isize) -> S { let k = Self::wrap(lp, k); if k >= 0 && (k as usize) < p.l.len() { [p.l[k as usize], p.r[k as usize]] } else { [0.0; 2] } }
+    #[inline] fn hermite(ch: &[f32], p: f64) -> f32 {
+        let k = p.floor() as isize; let f = (p - k as f64) as f32; let g = |i: isize| if i >= 0 { ch.get(i as usize).copied().unwrap_or(0.0) } else { 0.0 };
+        let b = g(k); if f == 0.0 { return b; } let (a, c, d) = (g(k - 1), g(k + 1), g(k + 2));
+        let (c1, c2, c3) = ((c - a) / 2.0, a - 2.5 * b + 2.0 * c - d / 2.0, (d - a) / 2.0 + 1.5 * (b - c)); ((c3 * f + c2) * f + c1) * f + b
+    }
+    /// Busca cerca de `base` el trozo que mejor continúa la onda que ya suena.
+    fn best(&mut self, p: &Pcm, from: isize, base: isize) -> isize {
+        let lp = self.lp; let mono = |k| { let s = Self::at(p, lp, k); s[0] + s[1] };
+        for i in 0..REF { self.reference[i] = mono(from + i as isize * STRIDE); }
+        for i in 0..CAND { self.cand[i] = mono(base - MARGIN + i as isize); }
+        let score = |d: isize| { let (mut xy, mut yy) = (0f32, 1e-9f32); let mut o = (MARGIN + d) as usize; for i in 0..REF { let y = self.cand[o]; xy += self.reference[i] * y; yy += y * y; o += STRIDE as usize; } xy / yy.sqrt() };
+        let (mut best, mut bs) = (0, score(0));
+        for d in (-SEARCH..=SEARCH).step_by(6) { let s = score(d); if s > bs { bs = s; best = d; } }
+        let mid = best; for d in mid - FINE..=mid + FINE { let s = score(d); if s > bs { bs = s; best = d; } }
+        base + best
+    }
+    #[inline] pub fn next(&mut self, p: &Pcm) -> S {
+        let tv = if self.scr { ((self.target - self.pos) / 800.0).clamp(-10.0, 10.0) } else if self.playing { self.rate } else { 0.0 };
+        self.v += (tv - self.v) * if self.scr { 0.005 } else { 0.02 }; if !self.scr && (tv - self.v).abs() < 1e-4 { self.v = tv; }
+        let silent = self.v == 0.0 || (self.scr && self.v.abs() < 1e-3); if silent != self.silent { self.silent = silent; self.jump = true; }
+        let mut s = [0.0; 2];
+        if !silent {
+            let g = self.keylock && !self.scr && self.playing && self.v == self.rate && (self.v - 1.0).abs() > 5e-4;
+            if g != self.grains { self.grains = g; self.jump = true; self.gc = self.pos as isize; self.gp = self.gc - H as isize; self.i = 0; }
+            if g {
+                if self.i >= H { self.gp = self.gc; self.gc = self.best(p, self.gp + H as isize, self.pos as isize); self.i = 0; }
+                let w = self.window[self.i]; let a = Self::at(p, self.lp, self.gp + (H + self.i) as isize); let b = Self::at(p, self.lp, self.gc + self.i as isize);
+                s = [a[0] * (1.0 - w) + b[0] * w, a[1] * (1.0 - w) + b[1] * w]; self.i += 1;
+            } else { s = [Self::hermite(&p.l, self.pos), Self::hermite(&p.r, self.pos)]; }
+        }
+        // Anti-clic: absorbe cualquier salto brusco con una caída corta.
+        if self.jump { self.o = [self.last[0] - s[0], self.last[1] - s[1]]; self.jump = false; }
+        for c in 0..2 { s[c] += self.o[c]; self.o[c] *= 0.992; if self.o[c].abs() < 1e-9 { self.o[c] = 0.0; } } self.last = s;
+        self.pos += self.v;
+        if let Some((a, e)) = self.lp && !self.scr && self.pos >= e { self.pos = a + (self.pos - a) % (e - a); if !self.grains { self.jump = true; } }
+        self.pos = self.pos.max(0.0); let n = p.l.len() as f64; if self.pos >= n && self.playing && !self.scr { self.pos = n; self.playing = false; self.ended = true; }
+        s
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum FxKind { Echo, Reverb, Flanger, Gate, Phaser, Dist, Robot }
+impl FxKind {
+    pub const ALL: [(FxKind, &str); 7] = [(Self::Echo, "Eco"), (Self::Reverb, "Reverb"), (Self::Flanger, "Flanger"), (Self::Gate, "Gate"), (Self::Phaser, "Phaser"), (Self::Dist, "Distorsión"), (Self::Robot, "Robot")];
+    pub fn name(self) -> &'static str { Self::ALL.iter().find(|x| x.0 == self).unwrap().1 }
+}
+#[derive(Clone, Copy)]
+pub struct FxSet { pub kind: FxKind, pub on: bool, pub amt: f32, pub beats: f32 }
+impl Default for FxSet { fn default() -> Self { Self { kind: FxKind::Echo, on: false, amt: 0.5, beats: 0.5 } } }
+
+struct Line { d: Vec<S>, w: usize }
+impl Line {
+    fn new(n: usize) -> Self { Self { d: vec![[0.0; 2]; n.next_power_of_two()], w: 0 } }
+    #[inline] fn push(&mut self, x: S) { self.w = (self.w + 1) & (self.d.len() - 1); self.d[self.w] = x; }
+    #[inline] fn read(&self, t: f32) -> S { let m = self.d.len() - 1; let i = t as usize; let f = t - i as f32; let a = self.d[(self.w + self.d.len() - i) & m]; let b = self.d[(self.w + self.d.len() - i - 1) & m]; [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f] }
+}
+/// Todos los efectos están siempre conectados; cada uno tiene su nivel, así las colas se apagan solas al quitarlos.
+pub struct Fx {
+    pub set: FxSet, sr: f32, lv: [Smooth; 7], gate: Smooth, fb: Smooth, time: Smooth, echo: Line, tone: Biquad, combs: Vec<(Line, f32, S)>, aps: Vec<(Line, f32)>, flange: Line, stages: [Biquad; 4], t: f32, awake: usize,
+}
+impl Fx {
+    pub fn new(sr: f32) -> Self {
+        let mut tone = Biquad::default(); tone.set(Shape::High, 250.0, 0.0, 0.0, sr); let k = sr / 44100.0;
+        Self { set: FxSet::default(), sr, lv: [Smooth::new(0.0, sr, 0.012); 7], gate: Smooth::new(1.0, sr, 0.004), fb: Smooth::new(0.5, sr, 0.012), time: Smooth::new(0.25 * sr, sr, 0.05), echo: Line::new((sr * 4.1) as usize), tone,
+            combs: [1557.0, 1617.0, 1491.0, 1422.0, 1277.0, 1356.0].iter().map(|n| (Line::new(4096), n * k, [0.0; 2])).collect(), aps: [225.0, 556.0, 441.0].iter().map(|n| (Line::new(2048), n * k)).collect(),
+            flange: Line::new((sr * 0.05) as usize), stages: [Biquad::default(); 4], t: 0.0, awake: 0 }
+    }
+    /// `beat` = segundos por pulso; `phase` = posición en pulsos.
+    pub fn tick(&mut self, beat: f32, phase: f64) {
+        let s = self.set; for (i, (k, _)) in FxKind::ALL.iter().enumerate() { self.lv[i].to = if s.on && s.kind == *k { s.amt } else { 0.0 }; }
+        self.fb.to = 0.3 + 0.45 * s.amt; self.time.to = (s.beats * beat).min(3.9) * self.sr;
+        let dry = 1.0 - 0.9 * self.lv[5].to.max(self.lv[6].to); let cut = s.on && s.kind == FxKind::Gate && (phase / s.beats as f64).rem_euclid(1.0) > 0.5; self.gate.to = if cut { 1.0 - s.amt } else { dry };
+        if self.lv[4].to > 0.0 || self.lv[4].v > 1e-4 { let d = 2f32.powf(1.5 * (TAU * 0.35 * self.t).sin()); for (b, f) in self.stages.iter_mut().zip([400.0, 700.0, 1100.0, 1700.0]) { b.set(Shape::AllPass, f * d, 0.7, 0.0, self.sr); } }
+        if s.on { self.awake = (self.sr * 12.0) as usize; }
+    }
+    #[inline] pub fn run(&mut self, x: S) -> S {
+        let g = self.gate.next(); let mut out = [x[0] * g, x[1] * g]; if self.awake == 0 { return out; } self.awake -= 1; self.t += 1.0 / self.sr; if self.t > 2000.0 { self.t -= 2000.0; }
+        let lv: [f32; 7] = std::array::from_fn(|i| self.lv[i].next());
+        let e = self.tone.run(self.echo.read(self.time.next())); let fb = self.fb.next(); self.echo.push([x[0] * lv[0] + e[0] * fb, x[1] * lv[0] + e[1] * fb]);
+        let mut rv = [0f32; 2]; let send = lv[1] * 0.16;
+        for (i, (line, n, lp)) in self.combs.iter_mut().enumerate() { let y = line.read(*n); for c in 0..2 { lp[c] += 0.72 * (y[c] - lp[c]); rv[c] += if (i + c) % 2 == 0 { y[c] } else { -y[c] }; } line.push([x[0] * send + lp[0] * 0.86, x[1] * send + lp[1] * 0.86]); }
+        for (line, n) in &mut self.aps { let y = line.read(*n); let w = [rv[0] + y[0] * 0.5, rv[1] + y[1] * 0.5]; line.push(w); rv = [y[0] - w[0] * 0.5, y[1] - w[1] * 0.5]; }
+        let f = self.flange.read((0.003 + 0.0022 * (TAU * 0.25 * self.t).sin()) * self.sr); self.flange.push([x[0] * lv[2] + f[0] * 0.6, x[1] * lv[2] + f[1] * 0.6]);
+        let mut ph = [0.0; 2]; if lv[4] > 1e-4 { ph = [x[0] * lv[4], x[1] * lv[4]]; for b in &mut self.stages { ph = b.run(ph); } }
+        let ring = (TAU * 90.0 * self.t).sin() * lv[6] * 1.6;
+        for c in 0..2 { out[c] += e[c] + rv[c] + f[c] + ph[c] + (x[c] * lv[5] * 14.0).tanh() * 0.5 + x[c] * ring; }
+        out
+    }
+}
+
+/// Limitador del master: umbral −3 dB, relación 20:1, y tope duro por si acaso.
+pub struct Limiter { env: f32, up: f32, down: f32 }
+impl Limiter {
+    pub fn new(sr: f32) -> Self { Self { env: 0.0, up: 1.0 - (-1.0 / (sr * 0.002)).exp(), down: 1.0 - (-1.0 / (sr * 0.12)).exp() } }
+    #[inline] pub fn run(&mut self, x: S) -> S {
+        let p = x[0].abs().max(x[1].abs()); self.env += (p - self.env) * if p > self.env { self.up } else { self.down };
+        let g = if self.env > 0.708 { (self.env / 0.708).powf(-0.95) } else { 1.0 }; [(x[0] * g).clamp(-1.0, 1.0), (x[1] * g).clamp(-1.0, 1.0)]
+    }
+}
+
+pub const PACKS: [(&str, &str, [&str; 8]); 3] = [("Cabina", "Golpes y efectos para cualquier sesión", ["Bombo", "Caja", "Palmas", "Platillo", "Bocina", "Sirena", "Láser", "Subida"]), ("Barrio", "Percusión latina: congas, cencerro, güiro y clave", ["Conga", "Tumba", "Slap", "Timbal", "Cencerro", "Clave", "Güiro", "Maraca"]), ("Recreativa", "Pitidos cuadrados de ocho bits", ["Moneda", "Salto", "Golpe", "Explosión", "Arpegio", "Alarma", "Caída", "Energía"])];
+/// Sonidos del sampler, generados por fórmula: son propios.
+pub fn pad(i: usize, sr: f32) -> Vec<f32> {
+    let mut seed = 0x9E37u32.wrapping_add(i as u32 * 7919) | 1; let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed as f32 / u32::MAX as f32 * 2.0 - 1.0 };
+    let dur = [0.5, 0.3, 0.35, 1.4, 1.1, 2.0, 0.45, 4.0, 0.4, 0.5, 0.2, 0.45, 0.4, 0.14, 0.42, 0.12, 0.45, 0.25, 0.3, 1.0, 0.7, 0.9, 0.9, 1.2][i]; let sin = |f: f32, s: f32| (TAU * f * s).sin(); let sq = |f: f32, s: f32| 0.3 * (TAU * f * s).sin().signum(); let drum = |f: f32, d: f32, k: f32, s: f32| (TAU * (f * s + d * (1.0 - (-s * 40.0).exp()))).sin() * (-s * k).exp(); let n = (dur * sr) as usize;
+    (0..n).map(|k| {
+        let s = k as f32 / sr;
+        let x = match i {
+            0 => (TAU * (46.0 * s + 6.0 * (1.0 - (-s * 30.0).exp()))).sin() * (-s * 6.0).exp(),
+            1 => (0.6 * rnd() + 0.5 * (TAU * 190.0 * s).sin()) * (-s * 17.0).exp(),
+            2 => 0.8 * rnd() * if s < 0.03 { 1.0 - (s * 100.0).fract() } else { (-(s - 0.03) * 18.0).exp() },
+            3 => 0.45 * (rnd() - 0.3 * rnd()) * (-s * 3.2).exp(),
+            4 => 0.22 * [1.0, 1.012, 1.5, 2.01].iter().map(|k| (TAU * 311.0 * k * (s - 0.02 * (-s * 25.0).exp())).sin().signum()).sum::<f32>() * ((1.1 - s) * 6.0).min(1.0),
+            5 => 0.4 * (TAU * 800.0 * s - 90.0 * (TAU * 1.5 * s).cos()).sin() * ((2.0 - s) * 4.0).min(1.0),
+            6 => 0.5 * (TAU * 260.0 * (1.0 - (-s * 13.0).exp()) + TAU * 90.0 * s).sin() * (-s * 6.0).exp(),
+            8 => 0.8 * drum(190.0, 0.6, 11.0, s), 9 => 0.9 * drum(125.0, 0.7, 9.0, s), 10 => (0.5 * rnd() + 0.6 * sin(310.0, s)) * (-s * 32.0).exp(),
+            11 => (0.12 * rnd() + 0.6 * sin(265.0, s) + 0.3 * sin(431.0, s)) * (-s * 12.0).exp(), 12 => (sq(562.0, s) + sq(845.0, s)) * 0.9 * (-s * 13.0).exp(), 13 => 0.8 * sin(2480.0, s) * (-s * 38.0).exp(),
+            14 => 0.5 * rnd() * if (s * 62.0).fract() < 0.35 { 1.0 } else { 0.05 } * (s * 12.0).min(1.0) * ((0.42 - s) * 12.0).min(1.0), 15 => 0.45 * rnd() * (-((s - 0.03) * 45.0).powi(2)).exp(),
+            16 => sq(if s < 0.08 { 880.0 } else { 1318.0 }, s) * (-s * 5.0).exp(), 17 => sq(260.0 + 1100.0 * s, s) * (1.0 - s * 4.0), 18 => 0.6 * rnd().signum() * (-s * 14.0).exp(), 19 => 0.6 * rnd() * (-s * 4.0).exp(),
+            20 => sq([392.0, 494.0, 587.0, 784.0][(s * 16.0) as usize % 4], s) * (1.0 - s / 0.7), 21 => sq(if (s * 6.0).fract() < 0.5 { 620.0 } else { 830.0 }, s), 22 => sq(900.0 - 420.0 * s, s) * (1.0 - s / 0.9), 23 => sq(150.0 + 380.0 * s, s) * (s * 3.0).min(1.0),
+            _ => (0.3 * rnd() + 0.25 * (TAU * (180.0 * s + 1720.0 * s * s / 8.0)).sin()) * (s / 4.0).powf(1.7),
+        };
+        x * ((n - k) as f32 / 200.0).min(1.0)
+    }).collect()
+}

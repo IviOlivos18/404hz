@@ -1,0 +1,19 @@
+# Construye la app y el instalador de Mac al empujar la rama «construir-mac» y los deja en la rama «mac-lista».
+name: Mac
+on: { push: { branches: [construir-mac] } }
+permissions: { contents: write }
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash launcher/instaladores/mac.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' native/Cargo.toml | head -1)"
+      - name: Comprobar que arranca
+        run: |
+          chmod +x salida/404Hz-*; file salida/*
+          for a in 404Hz-macos-aarch64 404Hz-Launcher-macos-aarch64; do
+            ./salida/$a & p=$!; sleep 8; if kill -0 $p; then echo "$a sigue abierta"; kill $p; else echo "::warning::$a se cerró sola"; fi
+          done
+      - run: |
+          cd salida; git init -q -b mac-lista; git add .; git -c user.name=404hz -c user.email=actions@users.noreply.github.com commit -qm "Mac ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" mac-lista

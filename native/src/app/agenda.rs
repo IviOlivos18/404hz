@@ -1,0 +1,57 @@
+//! Agenda: hace algo a una fecha y hora mientras la app está abierta.
+use super::*;
+use chrono::{Datelike, Days, Local, Months, NaiveDate, Timelike};
+use serde::{Deserialize, Serialize};
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct Event { pub id: u64, pub day: String, pub time: String, pub repeat: u8, pub act: u8, pub what: String, pub text: String, pub done: String }
+pub const ACTS: [&str; 5] = ["Mostrar un aviso", "Reproducir una pista", "Automix con una lista", "Empezar a grabar", "Terminar la grabación"]; pub const REPEATS: [&str; 3] = ["Una vez", "Cada día", "Cada semana"];
+const MONTHS: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]; const DAYS: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+pub struct Agenda { pub open: bool, month: NaiveDate, day: NaiveDate, form: Event, note: String, checked: String }
+impl Default for Agenda { fn default() -> Self { let d = Local::now().date_naive(); Self { open: false, month: d, day: d, form: blank(), note: String::new(), checked: String::new() } } }
+fn blank() -> Event { let h = (Local::now().hour() + 1) % 24; Event { time: format!("{h:02}:00"), ..Default::default() } }
+pub fn falls(e: &Event, k: NaiveDate) -> bool { let Ok(d) = e.day.parse::<NaiveDate>() else { return false }; k == d || k > d && (e.repeat == 1 || e.repeat == 2 && k.weekday() == d.weekday()) }
+fn hour(s: &str) -> Option<String> { let (h, m) = s.trim().split_once(':')?; let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?); (h < 24 && m < 60).then(|| format!("{h:02}:{m:02}")) }
+impl App {
+    fn describe(&self, e: &Event) -> String { match e.act { 0 => if e.text.is_empty() { "Aviso".into() } else { e.text.clone() }, 1 => self.store.tracks.get(Path::new(&e.what)).map_or("Pista que ya no está".into(), |t| t.title.clone()), 2 => format!("Automix: {}", e.what), a => ACTS[a as usize % 5].into() } }
+    /// Con un minuto de margen; lo que tocaba con la app cerrada no se hace tarde.
+    pub fn agenda_tick(&mut self) {
+        let now = Local::now(); let hm = now.format("%H:%M").to_string(); let today = now.date_naive(); let stamp = format!("{today} {hm}"); if self.x.agenda.checked == stamp { return; } self.x.agenda.checked = stamp; let key = today.to_string();
+        let due: Vec<Event> = self.store.events.iter().filter(|e| e.time == hm && falls(e, today) && e.done != key).cloned().collect(); for e in due { for x in &mut self.store.events { if x.id == e.id { x.done = key.clone(); } } self.touch(); if let Err(w) = self.run_event(&e) { self.x.alarm = Some(format!("{} · No se pudo hacer «{}»: {w}", e.time, self.describe(&e))); } }
+    }
+    fn run_event(&mut self, e: &Event) -> Result<(), String> {
+        if matches!(e.act, 1 | 2) { self.sandbox_off(); } match e.act { 0 => self.x.alarm = Some(format!("{} · {}", e.time, self.describe(e))), 3 => if self.rec.is_none() { self.record(); if self.rec.is_none() { return Err(self.status.clone()); } }, 4 => if self.rec.is_some() { self.record(); },
+            2 => { let l: Vec<PathBuf> = self.store.tracks.values().filter(|t| t.lists.contains(&e.what)).map(|t| t.path.clone()).collect(); if l.is_empty() { return Err("la lista está vacía".into()); } self.store.queue = l; self.automix(true); }
+            _ => { let t = self.store.tracks.get(Path::new(&e.what)).cloned().ok_or("la pista ya no está")?; let live = [self.playing(0), self.playing(1)]; if live == [true, true] { return Err("los dos platos están sonando".into()); } self.automix(false); let d = live.iter().position(|p| *p).map_or((self.xf > 0.5) as usize, |p| 1 - p); self.x.start = Some((d, t.path.clone())); self.load(d, t); } } Ok(())
+    }
+    /// Reproduce lo programado en cuanto termina de cargar, mezclando si ya suena algo.
+    pub fn start_tick(&mut self) { let Some((d, p)) = self.x.start.clone() else { return }; if self.decks[d].loading { return; } self.x.start = None; if self.decks[d].track.as_ref().is_some_and(|t| t.path == p) { if self.playing(1 - d) { self.mix_now(); } else { self.set_ctl("xfader", d as f32); self.play(d); } } else { self.x.alarm = Some("No se pudo abrir la pista programada".into()); } }
+    pub fn agenda_today(&self) -> bool { let n = Local::now(); let (d, hm) = (n.date_naive(), n.format("%H:%M").to_string()); self.store.events.iter().any(|e| falls(e, d) && e.time >= hm && e.done != d.to_string()) }
+    pub fn agenda_window(&mut self, ctx: &egui::Context) {
+        if let Some(a) = self.x.alarm.clone() { egui::Window::new("Aviso").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 60.0]).show(ctx, |ui| { ui.label(egui::RichText::new(a).size(14.0)); if ui.button("Entendido").clicked() { self.x.alarm = None; } }); }
+        if !self.x.agenda.open || self.settings && self.x.tab == 4 { return; } let mut open = true;
+        egui::Window::new("Calendario").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| self.agenda_body(ui)); self.x.agenda.open = open;
+    }
+    /// El calendario: en su ventana o dentro de Configuración.
+    pub fn agenda_body(&mut self, ui: &mut Ui) {
+        let mut a = std::mem::take(&mut self.x.agenda); let today = Local::now().date_naive(); let mut events = self.store.events.clone(); let before = events.clone();
+        ui.set_width(640.0); ui.horizontal_top(|ui| {
+            ui.vertical(|ui| { ui.set_width(262.0); ui.horizontal(|ui| { if ui.button("<").clicked() { a.month = a.month - Months::new(1); } ui.add_sized([188.0, 22.0], egui::Label::new(format!("{} de {}", MONTHS[a.month.month0() as usize], a.month.year()))); if ui.button(">").clicked() { a.month = a.month + Months::new(1); } }); ui.add_space(6.0);
+                let first = a.month.with_day(1).unwrap(); let lead = first.weekday().num_days_from_monday() as usize; let n = (first + Months::new(1)).signed_duration_since(first).num_days() as usize; let (q, _) = ui.allocate_exact_size(vec2(260.0, 224.0), Sense::hover());
+                for (i, s) in ["L", "M", "X", "J", "V", "S", "D"].iter().enumerate() { text(ui, pos2(q.left() + 18.0 + i as f32 * 37.0, q.top() + 10.0), Align2::CENTER_CENTER, s, bold(10.0), pal().dim, 30.0); }
+                for i in 0..n { let k = first + Days::new(i as u64); let c = i + lead; let b = r(q.left() + (c % 7) as f32 * 37.0, q.top() + 22.0 + (c / 7) as f32 * 33.0, 34.0, 30.0); let on = k == a.day; let l = Look { fill: if on { pal().hot } else { pal().well }, edge: if k == today { pal().hot } else { pal().line }, ink: if on { pal().well } else { pal().ink }, font: 11.0, strong: on }; if button_as(ui, b, ("dia", i), &(i + 1).to_string(), l, "").clicked() { a.day = k; } if events.iter().any(|e| falls(e, k)) { ui.painter().circle_filled(pos2(b.right() - 6.0, b.top() + 6.0), 2.5, if on { pal().well } else { pal().col[1] }); } } });
+            ui.separator(); ui.vertical(|ui| { ui.heading(format!("{}, {} de {}", DAYS[a.day.weekday().num_days_from_monday() as usize], a.day.day(), MONTHS[a.day.month0() as usize])); let mut l: Vec<Event> = events.iter().filter(|e| falls(e, a.day)).cloned().collect(); l.sort_by(|x, y| x.time.cmp(&y.time));
+                egui::ScrollArea::vertical().max_height(110.0).min_scrolled_height(110.0).show(ui, |ui| { ui.set_min_height(108.0); if l.is_empty() { ui.weak("Nada programado este día"); } for e in l { ui.horizontal(|ui| { ui.strong(&e.time); ui.label(self.describe(&e)); if e.repeat > 0 { ui.weak(REPEATS[e.repeat as usize % 3]); } else if !e.done.is_empty() { ui.weak("Hecho"); } if ui.small_button("Editar").clicked() { a.form = e.clone(); a.note.clear(); } if ui.small_button("Quitar").clicked() { events.retain(|x| x.id != e.id); if a.form.id == e.id { a.form = blank(); } } }); } }); ui.separator();
+                egui::Grid::new("form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| { let f = &mut a.form; ui.label("Hora"); ui.add(TextEdit::singleline(&mut f.time).desired_width(60.0)); ui.end_row(); ui.label("Qué hace"); egui::ComboBox::from_id_salt("act").width(220.0).selected_text(ACTS[f.act as usize % 5]).show_ui(ui, |ui| for (i, s) in ACTS.iter().enumerate() { if ui.selectable_value(&mut f.act, i as u8, *s).changed() { f.what.clear(); } }); ui.end_row();
+                    match f.act { 0 => { ui.label("Texto"); ui.add(TextEdit::singleline(&mut f.text).desired_width(220.0).hint_text("Qué quieres recordar")); ui.end_row(); }
+                        1 => { ui.label("Pista"); let mut l: Vec<_> = self.store.tracks.values().collect(); l.sort_by_key(|t| t.title.to_lowercase()); let cur = self.store.tracks.get(Path::new(&f.what)).map_or("Elige una pista".into(), |t| t.title.clone()); egui::ComboBox::from_id_salt("pista").width(220.0).selected_text(cur).show_ui(ui, |ui| for t in l { ui.selectable_value(&mut f.what, t.path.to_string_lossy().into_owned(), if t.artist.is_empty() { t.title.clone() } else { format!("{} · {}", t.title, t.artist) }); }); ui.end_row(); }
+                        2 => { ui.label("Lista"); egui::ComboBox::from_id_salt("lista").width(220.0).selected_text(if f.what.is_empty() { "Elige una lista" } else { &f.what }).show_ui(ui, |ui| { if self.store.lists.is_empty() { ui.label("Aún no tienes listas"); } for s in &self.store.lists { ui.selectable_value(&mut f.what, s.clone(), s); } }); ui.end_row(); } _ => {} }
+                    ui.label("Se repite"); egui::ComboBox::from_id_salt("rep").width(120.0).selected_text(REPEATS[f.repeat as usize % 3]).show_ui(ui, |ui| for (i, s) in REPEATS.iter().enumerate() { ui.selectable_value(&mut f.repeat, i as u8, *s); }); ui.end_row(); });
+                ui.horizontal(|ui| { let edit = a.form.id != 0; if ui.button(if edit { "Guardar cambios" } else { "Programar" }).clicked() { let now = Local::now(); match hour(&a.form.time) { None => a.note = "Escribe la hora así: 21:30".into(), Some(_) if matches!(a.form.act, 1 | 2) && a.form.what.is_empty() => a.note = "Elige primero qué debe sonar.".into(), Some(t) if a.form.repeat == 0 && format!("{} {t}", a.day) < now.format("%Y-%m-%d %H:%M").to_string() => a.note = "Esa hora ya pasó.".into(),
+                        Some(t) => { let old = events.iter().find(|x| x.id == a.form.id && x.repeat > 0 && falls(x, a.day)).map(|x| x.day.clone()); let e = Event { id: if edit { a.form.id } else { now.timestamp_millis() as u64 }, day: old.unwrap_or(a.day.to_string()), time: t.clone(), done: String::new(), ..a.form.clone() }; events.retain(|x| x.id != e.id); events.push(e); a.form = blank(); a.checked.clear(); a.note = format!("Programado a las {t}. La app debe estar abierta a esa hora."); } } } if edit && ui.button("Cancelar").clicked() { a.form = blank(); } }); if !a.note.is_empty() { ui.colored_label(pal().hot, &a.note); } });
+        });
+        self.x.agenda = a; if events != before { self.store.events = events; self.touch(); }
+    }
+}
+#[cfg(test)]
+mod tests { use super::*; #[test] fn repeats() { let e = |r| Event { day: "2026-12-24".into(), repeat: r, ..Default::default() }; let d = |s: &str| s.parse::<NaiveDate>().unwrap(); for (r, s, ok) in [(0, "2026-12-24", true), (0, "2026-12-25", false), (1, "2026-12-25", true), (1, "2026-12-23", false), (2, "2026-12-31", true), (2, "2026-12-30", false)] { assert_eq!(falls(&e(r), d(s)), ok, "{r} {s}"); } assert_eq!(hour("9:05").as_deref(), Some("09:05")); assert!(hour("25:00").is_none()); } }

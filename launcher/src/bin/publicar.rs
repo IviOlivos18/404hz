@@ -1,0 +1,18 @@
+//! Prepara y firma una versión. `publicar clave` crea la clave; `publicar firmar CARPETA VERSION VERSION_LANZADOR NOTA...`
+use ed25519_dalek::{Signer, SigningKey};
+use hz404_launcher::{Item, KEY, Manifest, hex, open, unhex};
+use sha2::{Digest, Sha256};
+use std::{fs, io::Write, path::{Path, PathBuf}};
+fn place() -> PathBuf { dirs::config_dir().unwrap().join("404hz").join("clave-de-publicacion") }
+fn key() -> Result<SigningKey, String> { let k: [u8; 32] = fs::read_to_string(place()).ok().and_then(|s| unhex(&s)).and_then(|k| k.try_into().ok()).ok_or(format!("Falta la clave en {}", place().display()))?; Ok(SigningKey::from_bytes(&k)) }
+fn run() -> Result<(), String> {
+    let a: Vec<String> = std::env::args().skip(1).collect(); let e = |e: std::io::Error| e.to_string();
+    match a.first().map(String::as_str) {
+        Some("clave") => { if place().exists() { println!("{}", hex(key()?.verifying_key().as_bytes())); return Ok(()); } let mut k = [0u8; 32]; getrandom::fill(&mut k).map_err(|e| e.to_string())?; fs::create_dir_all(place().parent().unwrap()).map_err(e)?; let mut o = fs::OpenOptions::new(); o.write(true).create_new(true); #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); } o.open(place()).and_then(|mut f| f.write_all(hex(&k).as_bytes())).map_err(e)?; println!("{}", hex(SigningKey::from_bytes(&k).verifying_key().as_bytes())); }
+        Some("firmar") if a.len() >= 4 => { let dir = Path::new(&a[1]); let mut m = Manifest { version: a[2].clone(), launcher_version: a[3].clone(), notes: a[4..].to_vec(), ..Default::default() };
+            for f in fs::read_dir(dir).map_err(e)? { let f = f.map_err(e)?; let n = f.file_name().to_string_lossy().into_owned(); let base = n.trim_end_matches(".exe"); let (list, p) = if let Some(p) = base.strip_prefix("404Hz-Launcher-") { (&mut m.launcher, p) } else if let Some(p) = base.strip_prefix("404Hz-") { (&mut m.files, p) } else { continue }; if !["linux-x86_64", "windows-x86_64", "macos-aarch64", "macos-x86_64"].contains(&p) { continue; } let b = fs::read(f.path()).map_err(e)?; list.insert(p.into(), Item { name: n.clone(), size: b.len() as u64, sha256: hex(&Sha256::digest(&b)) }); }
+            if m.files.is_empty() { return Err("No hay ninguna app en la carpeta.".into()); } let b = serde_json::to_vec_pretty(&m).unwrap(); let s = hex(&key()?.sign(&b).to_bytes()); open(&b, &s, KEY).map_err(|e| format!("{e} La clave no es la que lleva dentro el lanzador."))?; fs::write(dir.join("version.json"), &b).map_err(e)?; fs::write(dir.join("version.json.sig"), s).map_err(e)?; println!("Firmada la {} para: {}", m.version, m.files.keys().cloned().collect::<Vec<_>>().join(", ")); }
+        _ => return Err("Uso: publicar clave | publicar firmar CARPETA VERSION VERSION_LANZADOR NOTA...".into()),
+    } Ok(())
+}
+fn main() { if let Err(e) = run() { eprintln!("{e}"); std::process::exit(1); } }
