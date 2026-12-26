@@ -1,4 +1,4 @@
-use crate::youtube::{Video, parse_api};
+use crate::youtube::{Fetched, Video, parse_fetched, parse_rows};
 use jni::{Env, JavaVM, JValue, jni_sig, jni_str, objects::{JObject, JString}};
 use winit::platform::android::activity::AndroidApp;
 
@@ -29,27 +29,28 @@ impl Android {
         })
     }
 
-    pub fn browse(&self, url: &str) -> Result<(), String> {
-        self.call(|env, activity| {
-            let url = env.new_string(url)?;
-            env.call_method(&activity, jni_str!("openYoutube"), jni_sig!((url: java.lang.String) -> void), &[JValue::Object(url.as_ref())])?;
-            Ok(())
-        })
+    fn ask(&self, fetch: bool, text: &str) -> Result<String, String> {
+        let answer = self.call(|env, activity| {
+            let text = env.new_string(text)?;
+            let value = if fetch {
+                env.call_method(&activity, jni_str!("youtubeFetch"), jni_sig!((id: java.lang.String) -> java.lang.String), &[JValue::Object(text.as_ref())])
+            } else {
+                env.call_method(&activity, jni_str!("youtubeSearch"), jni_sig!((query: java.lang.String) -> java.lang.String), &[JValue::Object(text.as_ref())])
+            }?.l()?;
+            let string = env.cast_local::<JString>(value)?;
+            string.try_to_string(env)
+        })?;
+        match answer.strip_prefix('!') {
+            Some(reason) => Err(reason.into()),
+            None => Ok(answer),
+        }
     }
 
-    pub fn search(&self, query: &str, key: &str) -> Result<Vec<Video>, String> {
-        let body = self.call(|env, activity| {
-            let query = env.new_string(query)?;
-            let key = env.new_string(key)?;
-            let value = env.call_method(&activity, jni_str!("youtubeMetadata"),
-                jni_sig!((query: java.lang.String, key: java.lang.String) -> java.lang.String),
-                &[JValue::Object(query.as_ref()), JValue::Object(key.as_ref())])?.l()?;
-            if value.is_null() {
-                return Ok(None);
-            }
-            let string = env.cast_local::<JString>(value)?;
-            Ok(Some(string.try_to_string(env)?))
-        })?;
-        parse_api(body.ok_or("Revisa la clave de YouTube y su cuota.")?.as_bytes())
+    pub fn search(&self, query: &str) -> Result<Vec<Video>, String> { parse_rows(&self.ask(false, query)?) }
+
+    pub fn fetch(&self, id: &str) -> Result<Fetched, String> { parse_fetched(&self.ask(true, id)?) }
+
+    pub fn percent(&self) -> i32 {
+        self.call(|env, activity| env.call_method(&activity, jni_str!("youtubePercent"), jni_sig!(() -> int), &[])?.i()).unwrap_or(0)
     }
 }

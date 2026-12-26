@@ -10,18 +10,15 @@ import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
-import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
 
 public final class MainActivity extends NativeActivity {
@@ -53,52 +50,40 @@ public final class MainActivity extends NativeActivity {
         runOnUiThread(() -> startActivity(new Intent(this, DesktopRemoteActivity.class)));
     }
 
-    public void openYoutube(String url) {
-        runOnUiThread(() -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-            } catch (RuntimeException e) {
-                Log.w("404Hz", "No se pudo abrir YouTube");
-            }
-        });
+    private volatile int youtubePercent;
+
+    public int youtubePercent() {
+        return youtubePercent;
     }
 
-    public String youtubeMetadata(String query, String key) throws IOException {
-        Uri url = Uri.parse("https://www.googleapis.com/youtube/v3/search").buildUpon()
-            .appendQueryParameter("q", query)
-            .appendQueryParameter("key", key)
-            .appendQueryParameter("part", "snippet")
-            .appendQueryParameter("type", "video")
-            .appendQueryParameter("maxResults", "12")
-            .appendQueryParameter("fields", "items(id(videoId),snippet(title,channelTitle))")
-            .build();
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(url.toString()).openConnection();
+    /** Se llama desde un hilo de trabajo. Devuelve los resultados, o el motivo del fallo empezando por «!». */
+    public String youtubeSearch(String query) {
         try {
-            connection.setConnectTimeout(6000);
-            connection.setReadTimeout(6000);
-            connection.setInstanceFollowRedirects(false);
-            int code = connection.getResponseCode();
-            if (code == 400 || code == 401 || code == 403) {
-                return null;
-            }
-            if (code != 200) {
-                throw new IOException("YouTube respondió con HTTP " + code);
-            }
-            try (InputStream input = connection.getInputStream()) {
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                byte[] buffer = new byte[4096];
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    if (bytes.size() + count > 128 * 1024) {
-                        throw new IOException("La respuesta excede el límite de metadatos");
-                    }
-                    bytes.write(buffer, 0, count);
-                }
-                return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
-            }
-        } finally {
-            connection.disconnect();
+            return YoutubeAudio.search(query);
+        } catch (Exception | LinkageError e) {
+            return reason(e);
         }
+    }
+
+    /** Baja una canción a la carpeta de audio. Se llama desde un hilo de trabajo. */
+    public String youtubeFetch(String id) {
+        youtubePercent = 0;
+        File folder = new File(new File(getFilesDir(), "audio"), UUID.randomUUID().toString());
+        try {
+            return YoutubeAudio.fetch(id, folder, percent -> youtubePercent = percent);
+        } catch (Exception | LinkageError e) {
+            folder.delete();
+            return reason(e);
+        }
+    }
+
+    private static String reason(Throwable error) {
+        Log.w("404Hz", "YouTube", error);
+        if (error instanceof YoutubeAudio.Problem) {
+            return "!" + error.getMessage();
+        }
+        return error instanceof IOException ? "!No hay conexión con YouTube. Revisa tu Internet e inténtalo de nuevo."
+            : "!YouTube cambió algo y no se pudo leer. Actualiza 404 Hz desde el launcher.";
     }
 
     @SuppressWarnings("deprecation")

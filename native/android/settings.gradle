@@ -11,6 +11,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Solo para NewPipe Extractor.
+        maven { url 'https://jitpack.io'; content { includeGroupByRegex 'com\\.github\\.(TeamNewPipe|teamnewpipe).*' } }
     }
 }
 

@@ -4,7 +4,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -25,6 +27,7 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.journeyapps.barcodescanner.ScanIntentResult;
@@ -52,7 +55,19 @@ public final class DesktopRemoteActivity extends Activity {
             WebView.setDataDirectorySuffix("desktop");
             webViewConfigured = true;
         }
-        showPairing("", null);
+        getWindow().setStatusBarColor(0xff171719);
+        getWindow().setNavigationBarColor(0xff171719);
+        // La computadora de la última vez: se entra directo.
+        Uri known = pairingAddress(memory().getString("enlace", ""));
+        if (known == null) showPairing("", null);
+        else openRemote(known);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (remote != null) showPairing(memory().getString("enlace", ""), null);
+        else super.onBackPressed();
     }
 
     static Uri pairingAddress(String text) {
@@ -73,47 +88,80 @@ public final class DesktopRemoteActivity extends Activity {
         return local ? Uri.parse(text) : null;
     }
 
+    private SharedPreferences memory() {
+        return getSharedPreferences("computadora", MODE_PRIVATE);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private Button action(LinearLayout layout, String text, boolean main) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setTextSize(16);
+        button.setTextColor(main ? 0xff171719 : 0xfff5f0e8);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setCornerRadius(dp(10));
+        shape.setColor(main ? 0xffff9576 : 0xff2a2a2e);
+        button.setBackground(shape);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        size.topMargin = dp(12);
+        layout.addView(button, size);
+        return button;
+    }
+
     private void showPairing(String address, String message) {
         closeRemote();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(16 * getResources().getDisplayMetrics().density);
-        layout.setPadding(pad, pad, pad, pad);
+        layout.setBackgroundColor(0xff171719);
+        layout.setPadding(dp(22), dp(28), dp(22), dp(22));
 
         TextView title = new TextView(this);
-        title.setText("Conectar al escritorio");
-        title.setTextSize(22);
+        title.setText("404 Hz");
+        title.setTextSize(30);
+        title.setTextColor(0xffff9576);
         layout.addView(title);
 
         TextView help = new TextView(this);
-        help.setText("Conecta ambos dispositivos a la misma red local y abre Teléfono en 404 Hz del escritorio.");
-        help.setPadding(0, pad, 0, pad);
+        help.setText("Controla 404 Hz de tu computadora. Ábrela, entra en Configuración, Teléfono, y escanea el código. Solo hace falta la primera vez.");
+        help.setTextSize(15);
+        help.setTextColor(0xffa4a09c);
+        help.setPadding(0, dp(8), 0, dp(8));
         layout.addView(help);
-
-        EditText link = new EditText(this);
-        link.setSingleLine(true);
-        link.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        link.setSaveEnabled(false);
-        link.setHint("Enlace del escritorio");
-        link.setText(address);
-
-        Button scan = new Button(this);
-        scan.setText("Escanear QR");
-        scan.setOnClickListener(view -> requestScan(link.getText().toString()));
-        layout.addView(scan);
 
         if (message != null) {
             TextView status = new TextView(this);
             status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             status.setText(message);
+            status.setTextSize(15);
+            status.setTextColor(0xfff0c95a);
             layout.addView(status);
         }
-        layout.addView(link);
 
-        Button connect = new Button(this);
-        connect.setText("Conectar con enlace");
-        connect.setOnClickListener(view -> {
+        Uri known = pairingAddress(address);
+        if (known != null) {
+            action(layout, "Volver a conectar", true).setOnClickListener(view -> openRemote(known));
+        }
+
+        EditText link = new EditText(this);
+        link.setSingleLine(true);
+        link.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        link.setSaveEnabled(false);
+        link.setHint("O pega aquí el enlace");
+        link.setText(address);
+
+        action(layout, "Escanear código", known == null)
+            .setOnClickListener(view -> requestScan(link.getText().toString()));
+        LinearLayout.LayoutParams field = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        field.topMargin = dp(18);
+        layout.addView(link, field);
+
+        action(layout, "Conectar con enlace", false).setOnClickListener(view -> {
             Uri url = pairingAddress(link.getText().toString().trim());
             if (url == null) {
                 link.setError("Pega el enlace completo que muestra el escritorio en tu red local.");
@@ -123,8 +171,12 @@ public final class DesktopRemoteActivity extends Activity {
             keyboard.hideSoftInputFromWindow(link.getWindowToken(), 0);
             openRemote(url);
         });
-        layout.addView(connect);
-        setContentView(layout);
+        action(layout, "Mezclar solo en este teléfono", false)
+            .setOnClickListener(view -> startActivity(new Intent(this, MainActivity.class)));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(0xff171719);
+        scroll.addView(layout);
+        setContentView(scroll);
     }
 
     private void requestScan(String address) {
@@ -199,17 +251,16 @@ public final class DesktopRemoteActivity extends Activity {
         }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        Button disconnect = new Button(this);
-        disconnect.setText("Desconectar");
-        disconnect.setOnClickListener(view -> finish());
-        layout.addView(disconnect);
-
+        layout.setBackgroundColor(0xff1b1b1e);
         TextView loading = new TextView(this);
-        loading.setText("Conectando con 404 Hz…");
+        loading.setText("Conectando con tu computadora…");
+        loading.setTextColor(0xfff5f0e8);
+        loading.setPadding(dp(16), dp(16), dp(16), dp(16));
         layout.addView(loading);
 
         WebView web = new WebView(this);
         remote = web;
+        web.setBackgroundColor(0xff1b1b1e);
         WebSettings settings = web.getSettings();
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -242,19 +293,21 @@ public final class DesktopRemoteActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 loading.setVisibility(View.GONE);
+                if (remote == view) memory().edit().putString("enlace", address.toString()).apply();
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame() && remote == view) {
-                    showPairing(address.toString(), "No se pudo conectar. Revisa el Wi-Fi y activa Teléfono en 404 Hz.");
+                    showPairing(address.toString(), "No encuentro tu computadora. Comprueba que 404 Hz esté abierta y que los dos usen el mismo wifi. Si sigue igual, pulsa «Permitir teléfono» en Configuración, Teléfono.");
                 }
             }
 
             @Override
             public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
                 if (request.isForMainFrame() && remote == view) {
-                    showPairing(address.toString(), "El escritorio rechazó el enlace. Copia el enlace actual de 404 Hz.");
+                    memory().edit().remove("enlace").apply();
+                    showPairing("", "El código cambió. Escanea el que muestra ahora 404 Hz.");
                 }
             }
         });

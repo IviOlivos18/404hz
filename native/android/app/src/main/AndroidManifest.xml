@@ -14,10 +14,16 @@
         android:usesCleartextTraffic="true">
         <activity
             android:name=".DesktopRemoteActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="true"
             android:process=":desktop"
-            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+            <!-- La app es ante todo el mando de la computadora. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".DesktopQrActivity"
             android:exported="false"
@@ -30,10 +36,6 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true">
             <meta-data android:name="android.app.lib_name" android:value="hz404" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

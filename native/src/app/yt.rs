@@ -30,7 +30,7 @@ impl App {
         self.store.tracks.values().filter(|t| { let (a, b) = (plain(&t.title), plain(&t.artist)); a.len() > 2 && b.len() > 2 && all.contains(&format!(" {a} ")) && all.contains(&format!(" {b} ")) && t.path.is_file() }).max_by_key(|t| t.title.len()).cloned()
     }
     /// Lo que viaja con el cursor al arrastrar un resultado.
-    fn youtube_payload(&self, v: &Video) -> Track { self.youtube_track(v).unwrap_or_else(|| { let (title, artist) = names(v); Track { path: format!("{MARK}{}", v.id).into(), title, artist, dur: v.dur as f64, ..Default::default() } }) }
+    pub fn youtube_payload(&self, v: &Video) -> Track { self.youtube_track(v).unwrap_or_else(|| { let (title, artist) = names(v); Track { path: format!("{MARK}{}", v.id).into(), title, artist, dur: v.dur as f64, ..Default::default() } }) }
     /// Devuelve false si la pista no es de YouTube y hay que tratarla como siempre.
     pub fn youtube_drop(&mut self, t: &Track, to: To) -> bool {
         if !Self::is_youtube(t) { return false; } let id = t.path.to_string_lossy()[MARK.len()..].to_owned(); let Some(v) = self.x.yt.rows.iter().find(|v| v.id == id).cloned().or_else(|| self.x.yt.jobs.get(&id).map(|j| j.video.clone())) else { return true };

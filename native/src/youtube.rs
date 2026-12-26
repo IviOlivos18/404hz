@@ -140,7 +140,7 @@ impl Youtube {
 }
 
 fn result_note(rows: &[Video]) -> &'static str {
-    if rows.is_empty() { "Sin resultados." } else { "Arrastra una canción a un plato." }
+    if rows.is_empty() { "Sin resultados con licencia Creative Commons." } else if cfg!(target_os = "android") { "Toca A o B para cargar la canción en ese plato." } else { "Arrastra una canción a un plato." }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -168,48 +168,24 @@ pub fn video_id(text: &str) -> Option<String> {
     })
 }
 
-#[cfg(target_os = "android")]
-pub fn browser_search(query: &str) -> Url {
-    let mut url = Url::parse("https://www.youtube.com/results").expect("URL fija");
-    url.query_pairs_mut().append_pair("search_query", query);
-    url
-}
+/// Una canción recién bajada en el teléfono.
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Deserialize)]
+pub struct Fetched { pub path: PathBuf, pub title: String, pub artist: String }
 
 #[cfg(any(target_os = "android", test))]
-#[derive(Deserialize)]
-struct ApiResults {
-    items: Vec<ApiVideo>,
-}
-#[cfg(any(target_os = "android", test))]
-#[derive(Deserialize)]
-struct ApiVideo {
-    id: ApiId,
-    snippet: Snippet,
-}
-#[cfg(any(target_os = "android", test))]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApiId {
-    video_id: String,
-}
-#[cfg(any(target_os = "android", test))]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Snippet {
-    title: String,
-    channel_title: String,
+pub fn parse_fetched(text: &str) -> Result<Fetched, String> {
+    serde_json::from_str(text).map_err(|_| "No se pudo leer la descarga.".into())
 }
 
+/// Resultados de la búsqueda del teléfono: todos se pueden cargar.
 #[cfg(any(target_os = "android", test))]
-pub fn parse_api(bytes: &[u8]) -> Result<Vec<Video>, String> {
-    let response: ApiResults =
-        serde_json::from_slice(bytes).map_err(|_| "YouTube devolvió datos de búsqueda inválidos".to_owned())?;
-    Ok(response.items.into_iter().filter(|v| valid_id(&v.id.video_id)).map(|v| Video {
-        id: v.id.video_id,
-        title: v.snippet.title,
-        channel: v.snippet.channel_title,
-        ..Default::default()
-    }).collect())
+pub fn parse_rows(text: &str) -> Result<Vec<Video>, String> {
+    #[derive(Deserialize)]
+    struct Row { id: String, title: String, channel: String, dur: u32 }
+    let rows: Vec<Row> = serde_json::from_str(text).map_err(|_| "YouTube devolvió resultados que no se pueden leer.".to_owned())?;
+    Ok(rows.into_iter().filter(|r| valid_id(&r.id))
+        .map(|r| Video { id: r.id, title: r.title, channel: r.channel, dur: r.dur, free: true }).collect())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -326,7 +302,9 @@ mod tests {
 
     #[test]
     fn parses_metadata_and_retains_links() {
-        let rows = parse_api(br#"{"items":[{"id":{"videoId":"xA_bcdE012-"},"snippet":{"title":"Pista","channelTitle":"Canal"}}]}"#).unwrap();
+        let rows = parse_rows(r#"[{"id":"xA_bcdE012-","title":"Pista","channel":"Canal","dur":200},{"id":"mal","title":"","channel":"","dur":1}]"#).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(parse_fetched(r#"{"path":"/a/b.m4a","title":"T","artist":"C"}"#).unwrap().path, Path::new("/a/b.m4a"));
         assert_eq!(rows[0].channel, "Canal");
         let root = std::env::temp_dir().join(format!("hz404-youtube-{}-{}", std::process::id(), crate::library::now()));
         let path = root.join("mi-pista.mp3");

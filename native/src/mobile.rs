@@ -87,6 +87,18 @@ pub struct Mobile {
     android: crate::android::Android,
     #[cfg(target_os = "android")]
     poll_import_after: Instant,
+    /// La canción de YouTube que se está bajando.
+    #[cfg(target_os = "android")]
+    fetch: Option<Fetch>,
+}
+
+#[cfg(target_os = "android")]
+struct Fetch {
+    id: String,
+    deck: usize,
+    ticket: u64,
+    percent: i32,
+    done: std::sync::mpsc::Receiver<Result<youtube::Fetched, String>>,
 }
 
 impl Mobile {
@@ -133,6 +145,8 @@ impl Mobile {
             android,
             #[cfg(target_os = "android")]
             poll_import_after: Instant::now(),
+            #[cfg(target_os = "android")]
+            fetch: None,
         };
         app.tracks.retain(|t| t.path.is_file());
         #[cfg(target_os = "android")]
@@ -683,19 +697,11 @@ impl Mobile {
             self.youtube.note = "Escribe un título o pega un enlace válido de YouTube.".into();
             return;
         }
-        #[cfg(target_os = "android")]
-        if self.youtube.key.trim().is_empty() {
-            self.youtube.note = "Comparte el vídeo elegido con 404 Hz o pega el enlace aquí.".into();
-            if let Err(error) = self.android.browse(youtube::browser_search(&query).as_str()) {
-                self.youtube.note = error;
-            }
-            return;
-        }
         let ctx = ctx.clone();
         #[cfg(target_os = "android")]
         let search = {
             let android = self.android.clone();
-            move |query: &str, key: &str| android.search(query, key)
+            move |query: &str, _: &str| android.search(query)
         };
         #[cfg(not(target_os = "android"))]
         let search = youtube::search_with_ytdlp;
@@ -710,6 +716,63 @@ impl Mobile {
         if let Some(track) = track {
             self.load(d, track);
         } else {
+            #[cfg(target_os = "android")]
+            self.fetch_youtube(d, video);
+            #[cfg(not(target_os = "android"))]
+            self.link_youtube(d, video);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn fetch_youtube(&mut self, d: usize, video: Video) {
+        if self.fetch.is_some() {
+            self.youtube.note = "Espera a que termine la canción que se está bajando.".into();
+            return;
+        }
+        let (tx, done) = std::sync::mpsc::channel();
+        let (android, id) = (self.android.clone(), video.id.clone());
+        std::thread::spawn(move || { let _ = tx.send(android.fetch(&id)); });
+        self.youtube.note = String::new();
+        self.fetch = Some(Fetch { id: video.id, deck: d, ticket: self.decks[d].request, percent: 0, done });
+    }
+
+    #[cfg(target_os = "android")]
+    fn poll_fetch(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(fetch) = &mut self.fetch else { return };
+        let result = match fetch.done.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => {
+                fetch.percent = self.android.percent();
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err("La descarga se detuvo.".into()),
+        };
+        let Some(fetch) = self.fetch.take() else { return };
+        let song = match result {
+            Ok(song) => song,
+            Err(reason) => { self.youtube.note = reason; return; }
+        };
+        self.add_paths(vec![song.path.clone()]);
+        let Some(track) = self.tracks.iter_mut().find(|t| t.path == song.path) else { return };
+        track.title = song.title;
+        track.artist = song.artist;
+        let track = track.clone();
+        self.save();
+        if let Err(error) = self.youtube.link(&self.root, &fetch.id, song.path) {
+            eprintln!("404 Hz: {error}");
+        }
+        if self.playing(fetch.deck) || self.decks[fetch.deck].request != fetch.ticket {
+            self.youtube.note = format!("{} está en tu biblioteca.", track.title);
+        } else {
+            self.load(fetch.deck, track);
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn link_youtube(&mut self, d: usize, video: Video) {
+        {
             self.youtube.pending = Some(Link { video, deck: d, ticket: self.decks[d].request });
             self.search.clear();
             self.page = Page::Library;
@@ -747,11 +810,9 @@ impl Mobile {
             self.youtube_search(ui.ctx());
         }
         #[cfg(target_os = "android")]
-        egui::CollapsingHeader::new("Búsqueda integrada").show(ui, |ui| {
-            ui.add_sized([ui.available_width(), TARGET], egui::TextEdit::singleline(&mut self.youtube.key)
-                .password(true).hint_text("Clave de YouTube Data API"));
-            ui.weak("La clave se usa durante esta sesión. También puedes buscar en YouTube y compartir el enlace con 404 Hz.");
-        });
+        if self.youtube.rows.is_empty() && !self.youtube.busy {
+            ui.weak("Busca y carga canciones con licencia Creative Commons sin salir de la app.");
+        }
         if !self.youtube.note.is_empty() { ui.weak(&self.youtube.note); }
         if !self.youtube.rows.is_empty() {
             ui.columns(2, |columns| {
@@ -765,7 +826,16 @@ impl Mobile {
             for result in &self.youtube.rows {
                 ui.add(egui::Label::new(RichText::new(&result.title).strong()).truncate());
                 let linked = self.youtube.local(&result.id).is_some_and(|path| path.is_file());
-                ui.weak(format!("{} · {}", result.channel, if linked { "Audio vinculado" } else { "Vincula audio local" }));
+                #[cfg(target_os = "android")]
+                let state = match &self.fetch {
+                    Some(fetch) if fetch.id == result.id => format!("Bajando {} %", fetch.percent),
+                    _ if linked => "En tu biblioteca".into(),
+                    _ if result.dur > 0 => time(result.dur as f64),
+                    _ => "Toca A o B para cargarlo".into(),
+                };
+                #[cfg(not(target_os = "android"))]
+                let state = if linked { "Audio vinculado" } else { "Vincula audio local" };
+                ui.add(egui::Label::new(RichText::new(format!("{state} · {}", result.channel)).weak()).truncate());
                 ui.columns(3, |columns| {
                     for d in 0..2 {
                         if touch(&mut columns[d], CHANNELS[d], false, pal().col[d], !self.importing).clicked() {
@@ -813,6 +883,8 @@ impl Mobile {
         #[cfg(not(target_os = "android"))]
         self.poll_import();
         self.youtube.poll();
+        #[cfg(target_os = "android")]
+        self.poll_fetch(ui.ctx());
         self.poll_tracks();
         let moving = (0..2).any(|d| self.playing(d) || self.decks[d].scratching);
         let pending = self.importing || self.decks.iter().any(|d| d.loading);
