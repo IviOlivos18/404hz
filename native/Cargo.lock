@@ -1110,6 +1110,7 @@ dependencies = [
  "getrandom",
  "hz404-core",
  "if-addrs",
+ "jni",
  "midir",
  "qrcode",
  "rfd",
@@ -1117,6 +1118,7 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+ "winit",
 ]
 
 [[package]]

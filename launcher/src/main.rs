@@ -4,6 +4,7 @@
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use hz404_launcher::{App, MAIN, Manifest, Place, catalog, known, newer, unhex};
 use std::{sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, time::{Duration, Instant}};
+const ANDROID_RELEASE: &str = "https://github.com/IviOlivos18/404hz/releases/tag/android";
 const BG: Color32 = Color32::from_rgb(0x17, 0x17, 0x19); const WELL: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x11); const LINE: Color32 = Color32::from_rgb(0x3c, 0x3c, 0x41); const INK: Color32 = Color32::from_rgb(0xf5, 0xf0, 0xe8); const DIM: Color32 = Color32::from_rgb(0xa4, 0xa0, 0x9c); const CORAL: Color32 = Color32::from_rgb(0xff, 0x95, 0x76); const MINT: Color32 = Color32::from_rgb(0x8c, 0xdb, 0xc0);
 
 #[derive(Clone, PartialEq)]
@@ -72,6 +73,10 @@ impl Launcher {
 impl eframe::App for Launcher {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let q = ui.max_rect(); let ctx = ui.ctx().clone(); let p = ui.painter().clone(); p.rect_filled(q, 0.0, BG); let (step, new, now, can_back) = { let s = self.s.lock().unwrap(); (s.step.clone(), s.new.clone(), s.now.clone(), s.can_back) };
+        let phone = Rect::from_min_size(pos2(q.right() - 112.0, q.top() + 14.0), vec2(98.0, 30.0));
+        if button(ui, phone, "Android", false) {
+            ctx.open_url(egui::OpenUrl::new_tab(ANDROID_RELEASE));
+        }
         let name = self.app.name.clone(); if step == Step::Home { self.list(ui); self.foot(ui, &step); return; } let t = ui.input(|i| i.time) as f32; let c = q.center().x; let mid = q.top() + 92.0; let moving = !matches!(step, Step::Failed { .. });
         for (k, col) in [color(&self.app), MINT].iter().enumerate() { let at = |i: usize| -> Pos2 { let u = i as f32 / 90.0; let env = (u * std::f32::consts::PI).sin().powi(2); pos2(q.left() + u * q.width(), mid + (u * 15.0 + t * if k == 0 { 1.4 } else { -1.4 } + k as f32 * 1.7).sin() * env * 34.0) }; for i in 0..90 { let (a, b) = (at(i), at(i + 1)); let far = (((a.x - c).abs() - 110.0) / 90.0).clamp(0.0, 1.0); if far > 0.0 { p.line_segment([a, b], Stroke::new(1.8, col.gamma_multiply(0.65 * far))); } } }
         let (one, two) = name.split_once(' ').unwrap_or((&name, "")); let size = (13.0 * 56.0 / name.chars().count().max(1) as f32).min(56.0); let a = p.layout_no_wrap(one.into(), bold(size), INK); let b = p.layout_no_wrap(two.into(), bold(size), color(&self.app)); let w = a.size().x + 14.0 + b.size().x; let y = mid - a.size().y / 2.0; let bx = c - w / 2.0 + a.size().x + 14.0; p.galley(pos2(c - w / 2.0, y), a, INK); p.galley(pos2(bx, y), b, CORAL);
