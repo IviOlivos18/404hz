@@ -21,9 +21,9 @@ Para tener 404 Hz y el resto de los proyectos de Ivi Olivos en una sola app, en 
 
 ## Android
 
-[Descargar HelloScript Launcher](https://github.com/IviOlivos18/helloscript-launcher/releases/latest) para Android (el archivo `.apk`). Ábrelo, toca **Instalar 404 Hz** y confirma la instalación en Android. También puedes descargar la [APK de 404 Hz](https://github.com/IviOlivos18/404hz/releases/tag/android) directamente.
+[Descargar HelloScript Launcher](https://github.com/IviOlivos18/helloscript-launcher/releases/latest) para Android (el archivo `.apk`). Ábrelo, toca **Instalar** en 404 Hz y confirma la instalación en Android. También puedes descargar la [APK de 404 Hz](https://github.com/IviOlivos18/404hz/releases/tag/android) directamente.
 
-404 Hz muestra los dos discos táctiles uno debajo del otro en vertical. Puedes usar el teléfono como mezclador o como mando de la computadora. Para conectarlos, abre **Teléfono** en el escritorio, selecciona **Escritorio → Escanear QR** en Android y permite el acceso a la cámara. Ambos equipos deben estar en la misma red local. El mando funciona aunque esa red no tenga Internet.
+404 Hz muestra los dos discos táctiles uno debajo del otro en vertical. Puedes usar el teléfono como mezclador o como mando de la computadora. Para conectarlos, abre **Teléfono** en el escritorio, selecciona **Escritorio → Escanear QR** en Android y permite el acceso a la cámara. Ambos equipos deben estar en la misma red local; si el cortafuegos de la computadora lo impide, pulsa **Permitir teléfono** ahí mismo. El mando funciona aunque esa red no tenga Internet.
 
 ## Antes de instalar
 

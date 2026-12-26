@@ -389,34 +389,31 @@ impl Mobile {
     }
 
     fn top(&mut self, ui: &mut Ui) {
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 22.0;
-            ui.horizontal(|ui| {
-                ui.heading(RichText::new("404 Hz").color(pal().col[0]));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if self.out.is_some() {
-                        format!("DSP {:.0} %", self.sh.load.get() * 100.0)
-                    } else { "Sin audio".into() };
-                    ui.label(RichText::new(label).color(pal().dim).monospace());
-                });
+        ui.horizontal(|ui| {
+            ui.heading(RichText::new("404 Hz").color(pal().col[0]));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                #[cfg(target_os = "android")]
+                if ui.add_sized([96.0, TARGET], touch_button("Escritorio", false, pal().hot)).clicked() {
+                    for d in 0..2 { self.release_scratch(d); }
+                    if let Err(error) = self.android.open_desktop_remote() {
+                        self.status = error;
+                    }
+                }
+                let label = if self.out.is_some() {
+                    format!("DSP {:.0} %", self.sh.load.get() * 100.0)
+                } else { "Sin audio".into() };
+                ui.label(RichText::new(label).color(pal().dim).monospace());
             });
         });
-        let tabs = [(Page::Mix, "Mezcla"), (Page::Sampler, "Sampler"), (Page::Library, "Biblioteca"), (Page::Audio, "Audio")];
-        let android = cfg!(target_os = "android");
-        let shares = if android { [0.17, 0.19, 0.24, 0.15] } else { [0.25; 4] };
-        let width = ui.available_width() - if android { 4.0 } else { 3.0 } * ui.spacing().item_spacing.x;
+        // Cuatro pestañas que caben hasta en pantallas de 320 puntos.
+        let tabs = [(Page::Mix, "Mezcla", 0.23), (Page::Sampler, "Sampler", 0.25), (Page::Library, "Biblioteca", 0.32), (Page::Audio, "Audio", 0.20)];
+        let width = ui.available_width() - 3.0 * ui.spacing().item_spacing.x;
         ui.horizontal(|ui| {
-            for ((page, label), share) in tabs.into_iter().zip(shares) {
+            for (page, label, share) in tabs {
                 let active = self.page == page || self.page == Page::Youtube && page == Page::Library;
                 if ui.add_sized([width * share, TARGET], touch_button(label, active, pal().hot)).clicked() {
+                    if page != Page::Mix { for d in 0..2 { self.release_scratch(d); } }
                     self.page = page;
-                }
-            }
-            #[cfg(target_os = "android")]
-            if ui.add_sized([width * 0.25, TARGET], touch_button("Escritorio", false, pal().hot)).clicked() {
-                for d in 0..2 { self.release_scratch(d); }
-                if let Err(error) = self.android.open_desktop_remote() {
-                    self.status = error;
                 }
             }
         });
@@ -971,7 +968,7 @@ mod tests {
         let mut app = Mobile::new(&ctx, PathBuf::new());
         app.youtube.show_video("xA_bcdE012-".into(), None);
         for size in [vec2(320.0, 640.0), vec2(780.0, 390.0)] {
-            for page in [Page::Mix, Page::Library, Page::Youtube, Page::Audio] {
+            for page in [Page::Mix, Page::Sampler, Page::Library, Page::Youtube, Page::Audio] {
                 app.page = page;
                 let output = ctx.run_ui(egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -981,5 +978,38 @@ mod tests {
                 assert!(output.shapes.iter().all(|s| s.clip_rect.is_positive()));
             }
         }
+    }
+
+    #[test]
+    fn a_pad_sounds_when_touched() {
+        let ctx = egui::Context::default();
+        crate::configure_fonts(&ctx);
+        let mut app = Mobile::new(&ctx, PathBuf::new());
+        app.out = None;
+        app.sh = Shared::new();
+        app.page = Page::Sampler;
+        let mut frame = |app: &mut Mobile, events: Vec<egui::Event>| {
+            let _ = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 640.0))),
+                events, ..Default::default()
+            }, |ui| app.draw(ui));
+        };
+        let at = pos2(80.0, 300.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        let pads = |app: &Mobile| {
+            let mut n = 0;
+            while let Some(c) = app.sh.cmds.pop() { if matches!(c, Cmd::Pad(_)) { n += 1; } }
+            n
+        };
+        assert_eq!(pads(&app), 0);
+        frame(&mut app, vec![button(true)]);
+        assert_eq!(pads(&app), 1);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![button(false)]);
+        assert_eq!(pads(&app), 0);
     }
 }
