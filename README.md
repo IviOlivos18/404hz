@@ -15,20 +15,13 @@ Elige una de las dos descargas:
 | Ubuntu 22.04, Debian 12 o más nuevos | `404Hz-Instalador-Linux.deb` |
 | Otros Linux | `404Hz-Launcher-linux-x86_64` (dale permiso de ejecución) |
 
-## helloscript
+## HelloScript Launcher
 
-**[Descargar helloscript](https://github.com/IviOlivos18/404hz/releases/tag/helloscript-v1.2.0)**. Es una app aparte que reúne todos los proyectos de Ivi Olivos: los instala, los actualiza y los abre. Hoy está 404 Hz; los próximos aparecerán ahí solos.
-
-| Sistema | Archivo |
-|---|---|
-| Windows 10 o más nuevo (64 bits) | `helloscript-Instalador-Windows.exe` |
-| macOS 11 o más nuevo | `helloscript-Instalador-Mac.dmg` |
-| Ubuntu 22.04, Debian 12 o más nuevos | `helloscript-Instalador-Linux.deb` |
-| Otros Linux | `helloscript-linux-x86_64` (dale permiso de ejecución) |
+Para tener 404 Hz y el resto de los proyectos de Ivi Olivos en una sola app, en computadora o en teléfono: **[descargar HelloScript Launcher](https://github.com/IviOlivos18/helloscript-launcher/releases/latest)**. Tiene su [propio repositorio](https://github.com/IviOlivos18/helloscript-launcher).
 
 ## Android
 
-[Descargar el Launcher para Android](https://github.com/IviOlivos18/404hz/releases/download/android/404Hz-Launcher-Android.apk). Ábrelo, toca **Instalar 404 Hz** y confirma la instalación en Android. También puedes descargar la [APK de 404 Hz](https://github.com/IviOlivos18/404hz/releases/tag/android) directamente.
+[Descargar HelloScript Launcher](https://github.com/IviOlivos18/helloscript-launcher/releases/latest) para Android (el archivo `.apk`). Ábrelo, toca **Instalar 404 Hz** y confirma la instalación en Android. También puedes descargar la [APK de 404 Hz](https://github.com/IviOlivos18/404hz/releases/tag/android) directamente.
 
 404 Hz muestra los dos discos táctiles uno debajo del otro en vertical. Puedes usar el teléfono como mezclador o como mando de la computadora. Para conectarlos, abre **Teléfono** en el escritorio, selecciona **Escritorio → Escanear QR** en Android y permite el acceso a la cámara. Ambos equipos deben estar en la misma red local. El mando funciona aunque esa red no tenga Internet.
 
@@ -47,4 +40,4 @@ Para compilar las APK usa JDK 17, Gradle 8.11.1, Android SDK 35, un NDK r28 y lo
 
 - `native/`: la app
 - `core/`: motor que abre y analiza las pistas
-- `launcher/`: helloscript, actualizaciones firmadas e instaladores. [Cómo añadir un proyecto](launcher/PROYECTOS.md)
+- `launcher/`: lo que instala y actualiza «Solo 404 Hz». Sale de [HelloScript Launcher](https://github.com/IviOlivos18/helloscript-launcher)
