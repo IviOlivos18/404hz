@@ -185,7 +185,7 @@ pub fn parse_rows(text: &str) -> Result<Vec<Video>, String> {
     struct Row { id: String, title: String, channel: String, dur: u32 }
     let rows: Vec<Row> = serde_json::from_str(text).map_err(|_| "YouTube devolvió resultados que no se pueden leer.".to_owned())?;
     Ok(rows.into_iter().filter(|r| valid_id(&r.id))
-        .map(|r| Video { id: r.id, title: r.title, channel: r.channel, dur: r.dur, free: true }).collect())
+        .map(|r| Video { id: r.id, title: r.title, channel: r.channel, dur: r.dur, free: true }).filter(is_song).collect())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -224,10 +224,10 @@ mod desktop {
     pub fn search_with_ytdlp(query: &str, _: &str) -> Result<Vec<Video>, String> {
         // Filtros de YouTube: Creative Commons de 4 a 20 minutos y de menos de 4. Sin ellos casi todo son sesiones de horas.
         let page = |sp: &str| { let mut url = Url::parse("https://www.youtube.com/results").expect("URL fija"); url.query_pairs_mut().append_pair("search_query", query).append_pair("sp", sp); url }; let (mid, short) = (page("EgQYAzAB"), page("EgQYATAB"));
-        let (free, all) = std::thread::scope(|s| { let a = s.spawn(|| list(mid.as_str(), "15", true)); let c = s.spawn(|| list(short.as_str(), "10", true)); let b = list(&format!("ytsearch10:{query}"), "10", false); let fail = |_| Err("La búsqueda falló.".to_owned()); let (a, c) = (a.join().unwrap_or_else(fail), c.join().unwrap_or_else(fail)); (match (a, c) { (Ok(mut a), Ok(c)) => { a.extend(c); Ok(a) } (Ok(v), _) | (_, Ok(v)) => Ok(v), (e, _) => e }, b) });
+        let (free, all) = std::thread::scope(|s| { let a = s.spawn(|| list(mid.as_str(), "15", true)); let c = s.spawn(|| list(short.as_str(), "10", true)); /* Temas que publican las discográficas: título, artista y duración limpios. */ let b = list(&format!("ytsearch15:{query} \"Provided to YouTube\""), "15", false); let fail = |_| Err("La búsqueda falló.".to_owned()); let (a, c) = (a.join().unwrap_or_else(fail), c.join().unwrap_or_else(fail)); (match (a, c) { (Ok(mut a), Ok(c)) => { a.extend(c); Ok(a) } (Ok(v), _) | (_, Ok(v)) => Ok(v), (e, _) => e }, b) });
         if free.is_err() && all.is_err() { return free; }
-        let mut rows: Vec<Video> = free.unwrap_or_default().into_iter().filter(|v| v.dur > 0 && v.dur <= LONGEST).collect();
-        for v in all.unwrap_or_default() { if !rows.iter().any(|r| r.id == v.id) { rows.push(v); } } Ok(rows)
+        let mut rows: Vec<Video> = free.unwrap_or_default().into_iter().filter(is_song).collect();
+        for v in all.unwrap_or_default() { if is_song(&v) && !rows.iter().any(|r| r.id == v.id) { rows.push(v); } } Ok(rows)
     }
     /// Datos de un enlace. Si YouTube no contesta, al menos se puede enlazar un archivo.
     pub fn look_up(id: &str) -> Video {
@@ -244,8 +244,8 @@ mod desktop {
         if v.dur > LONGEST { return Err("dura más de media hora".into()); } fs::create_dir_all(dir).map_err(|e| e.to_string())?; let url = format!("https://www.youtube.com/watch?v={}", v.id);
         // La licencia se vuelve a mirar en la página del vídeo: sin ella, yt-dlp no baja nada.
         // Sin ffmpeg no se puede convertir ni unir: se toma lo que YouTube ya da en un solo archivo.
-        let ffmpeg = Command::new("ffmpeg").arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok(); let kind: &[&str] = match (mp4, ffmpeg) { (false, true) => &["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0"], (false, false) => &["-f", "bestaudio[ext=m4a]/best[ext=mp4]"], (true, true) => &["-f", "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]", "--merge-output-format", "mp4"], (true, false) => &["-f", "b[ext=mp4]"] };
-        let mut child = tool().args(["--no-playlist", "--newline", "--progress", "--progress-template", "download:PARTE %(progress._percent_str)s", "--match-filters", &format!("license*='Creative Commons' & duration<=?{LONGEST} & !is_live"), "--no-mtime", "-o", "%(title).120B [%(id)s].%(ext)s", "--print", "after_move:%(.{filepath,title,channel,license})j", "-P"]).arg(dir).args(kind).arg("--").arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| MISSING.to_owned())?;
+        let ffmpeg = crate::film::works(&crate::film::ffmpeg()); let kind: &[&str] = match (mp4, ffmpeg) { (false, true) => &["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0"], (false, false) => &["-f", "bestaudio[ext=m4a]/best[ext=mp4]"], (true, true) => &["-f", "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]", "--merge-output-format", "mp4"], (true, false) => &["-f", "b[ext=mp4]"] };
+        let mut child = tool().args(["--no-playlist", "--newline", "--progress", "--progress-template", "download:PARTE %(progress._percent_str)s", "--match-filters", &format!("license*='Creative Commons' & duration<=?{LONGEST} & !is_live"), "--no-mtime", "-o", "%(title).120B [%(id)s].%(ext)s", "--print", "after_move:%(.{filepath,title,channel,license})j", "-P"]).arg(dir).args(kind).args(Some(crate::film::ffmpeg()).filter(|p| p.is_absolute()).map(|p| format!("--ffmpeg-location={}", p.display()))).arg("--").arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| MISSING.to_owned())?;
         let (tx, rx) = mpsc::channel::<String>(); let pipes: [Box<dyn Read + Send>; 2] = [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
         for p in pipes { let tx = tx.clone(); std::thread::spawn(move || { for l in BufReader::new(p).split(b'\n').map_while(Result::ok) { let _ = tx.send(String::from_utf8_lossy(&l).trim().to_owned()); } }); } drop(tx);
         let (mut got, mut bad) = (None, None);
@@ -276,9 +276,23 @@ mod desktop {
     }
 }
 
+/// ¿Es una canción suelta? Fuera sesiones largas, clips, conciertos, entrevistas, reacciones y noticias.
+pub fn is_song(v: &Video) -> bool {
+    const WORDS: [&str; 47] = ["concert", "concierto", "tour", "reaction", "reacts", "reacción", "reacciona", "interview", "entrevista", "documentary", "documental", "tutorial", "review", "news", "noticias", "trailer", "teaser", "vlog", "vlogs", "episode", "episodio", "podcast", "parody", "parodia", "reversed", "reversings", "diary", "ytph", "unboxing", "gameplay", "explained", "meets", "millonaria", "biografía", "biography", "bathroom", "nonstop", "hiding", "arrest", "truth", "mansion", "married", "couple", "tracklist", "compilation", "recopilación", "infiltre"];
+    const PARTS: [&str; 29] = ["mix 20", "mixtape", "music for ", "música para ", "best of ", "(live", "[live", " - live", "live at ", "live from ", "live performance", "live show", "live en ", "en vivo", "full album", "álbum completo", "how to ", "non stop", "non-stop", "type beat", "behind the", "making of", "por qué", "continuous mix", "for travel", "ao vivo", "final del show", "top 10", "real reason"];
+    let t = v.title.to_lowercase(); (60..=600).contains(&v.dur) && !t.contains(['?', '¿']) && !t.ends_with(" live") && !PARTS.iter().any(|p| t.contains(p)) && !t.split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deja_canciones_y_quita_videos() {
+        let song = |t: &str, dur| is_song(&Video { title: t.into(), dur, ..Default::default() });
+        for (t, d) in [("Baby", 215), ("Justin Bieber - Changes ( Music Audio 2020)", 270), ("Aventura, Bad Bunny - Volví (Letra/Lyrics)", 232), ("Tyree - House Music Is My Life (Hip House Remix)", 354), ("LA CUMBIA POTOSINA ((LIMPIA)) 2025 GRUPO JUJUY", 289), ("Live Your Life", 338), ("Bad Bunny - Caile (Instrumental)", 273)] { assert!(song(t, d), "{t}"); }
+        for (t, d) in [("Justin & Hailey Bieber | House Tour UPDATED", 556), ("Was Justin Bieber Really a Victim of Diddy? The Shocking Truth", 608), ("Justin Bieber Live at Jingle Ball | Atlanta", 245), ("Me infiltre al Concierto de BAD BUNNY", 930), ("Justin Bieber- Baby (COVER)", 21), ("Deep House Mix 2025", 3600), ("Best Deep House Mix 2026 Night Drive Music", 506), ("The BEST Deep House Music For UNWINDING By The Ocean", 280), ("¿Cómo Bad Bunny conquistó el mundo?", 288), ("Bad Bunny Callaíta (Live) Mexico City", 300), ("True Jackson Meets Justin Bieber!", 426)] { assert!(!song(t, d), "{t}"); }
+    }
 
     #[test]
     fn accepts_links_and_rejects_impostors() {

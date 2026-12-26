@@ -13,9 +13,10 @@ pub struct Track { pub path: PathBuf, pub title: String, pub artist: String, pub
 #[serde(default)]
 #[cfg(not(target_os = "android"))]
 pub struct Store { pub tracks: HashMap<PathBuf, Track>, pub lists: Vec<String>, pub pins: Vec<PathBuf>, pub tints: HashMap<PathBuf, usize>, pub dj: String, pub device: Option<String>, pub cue_mode: u8, pub staged: Vec<PathBuf>, pub queue: Vec<PathBuf>, pub events: Vec<crate::app::Event>, pub midi: HashMap<String, crate::midi::Own>, pub theme: usize, pub own: [Option<[u8; 3]>; 4], pub view: usize, pub off: [u8; 3], pub smart: Vec<String>, pub roots: Vec<PathBuf>, pub start_reset: bool, pub got: Vec<String>, pub pack: usize, pub karaoke: Vec<crate::app::Singer>, pub wave: u8, pub wave_h: u8, pub keymap: usize, pub keys: [HashMap<String, String>; 2], pub yt_mp4: bool, pub no_hello: bool, pub hits: [Option<[u8; 3]>; 3], pub no_marks: bool, pub routes: Vec<crate::output::Route>, pub asked: Vec<String>, /// Clave del mando: la misma siempre, para que el teléfono vuelva a entrar solo.
-    pub phone_key: String, pub phone_on: bool }
+    /// Vídeo elegido para una canción que no lo trae.
+    pub clips: HashMap<PathBuf, PathBuf>, pub own_fx: Vec<OwnFx>, pub vtrans: u8, pub no_twin: bool, pub phone_key: String, pub phone_on: bool }
 #[cfg(not(target_os = "android"))]
-impl Default for Store { fn default() -> Self { Self { tracks: HashMap::new(), lists: vec![], pins: vec![], tints: HashMap::new(), dj: String::new(), device: None, cue_mode: 0, staged: vec![], queue: vec![], events: vec![], phone_key: String::new(), phone_on: false, midi: HashMap::new(), theme: 0, own: [None; 4], view: 0, off: crate::app::VIEWS.map(|v| v.1), smart: vec![], roots: vec![], start_reset: false, got: vec![], pack: 0, karaoke: vec![], wave: 1, wave_h: 0, keymap: 0, keys: Default::default(), yt_mp4: false, no_hello: false, hits: [None; 3], no_marks: false, routes: vec![], asked: vec![] } } }
+impl Default for Store { fn default() -> Self { Self { tracks: HashMap::new(), lists: vec![], pins: vec![], tints: HashMap::new(), dj: String::new(), device: None, cue_mode: 0, staged: vec![], queue: vec![], events: vec![], clips: HashMap::new(), own_fx: vec![], vtrans: 0, no_twin: false, phone_key: String::new(), phone_on: false, midi: HashMap::new(), theme: 0, own: [None; 4], view: 0, off: crate::app::VIEWS.map(|v| v.1), smart: vec![], roots: vec![], start_reset: false, got: vec![], pack: 0, karaoke: vec![], wave: 1, wave_h: 0, keymap: 0, keys: Default::default(), yt_mp4: false, no_hello: false, hits: [None; 3], no_marks: false, routes: vec![], asked: vec![] } } }
 pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 #[cfg(not(target_os = "android"))]
 impl Store {
@@ -26,8 +27,15 @@ impl Store {
 }
 
 pub const EXT: [&str; 9] = ["mp3", "flac", "wav", "ogg", "aif", "aiff", "m4a", "mp4", "aac"];
-pub fn is_audio(p: &Path) -> bool { p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXT.contains(&e.to_ascii_lowercase().as_str())) }
-pub fn is_video(p: &Path) -> bool { p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) }
+pub fn is_audio(p: &Path) -> bool { p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXT.contains(&e.to_ascii_lowercase().as_str())) || is_extra(p) }
+/// Efecto que añade el usuario: una combinación de otros, de vídeo o de sonido, o un archivo GLSL.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnFx { pub name: String, pub sound: bool, pub video: Vec<(String, f32)>, pub audio: Vec<(crate::dsp::FxKind, f32)>, pub glsl: String }
+/// Formatos que abre el complemento de vídeo (ffmpeg).
+pub const EXTRA: [&str; 14] = ["wmv", "wma", "wmp", "asf", "webm", "mkv", "avi", "mov", "m4v", "opus", "mpg", "mpeg", "flv", "3gp"];
+pub fn is_extra(p: &Path) -> bool { cfg!(not(target_os = "android")) && p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTRA.contains(&e.to_ascii_lowercase().as_str())) }
+pub fn is_video(p: &Path) -> bool { p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) || is_extra(p) && p.extension().is_some_and(|e| !["wma", "opus"].iter().any(|x| e.eq_ignore_ascii_case(x))) }
 /// Carpetas y pistas de una carpeta, por orden alfabético.
 pub fn list(dir: &Path) -> (Vec<PathBuf>, Vec<Track>) {
     let (mut d, mut f) = (vec![], vec![]);
@@ -45,9 +53,12 @@ struct Jobs { load: VecDeque<(usize, u64, Track)>, warm: Option<Track>, scan: Ve
 pub struct Workers { jobs: Arc<(Mutex<Jobs>, Condvar)>, pub events: Receiver<Event> }
 
 fn read(t: &Track, sr: u32) -> Result<(Pcm, Wave, f64, f64, String), String> {
-    let data = fs::read(&t.path).map_err(|e| e.to_string())?; let ext = t.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let (l, r, from) = audio::decode(data, &ext)?;
-    let (l, r) = thread::scope(|s| { let a = s.spawn(|| audio::resample(&l, from, sr)); let b = audio::resample(&r, from, sr); (a.join().unwrap(), b) }); let q = sr as f64;
+    let own = || { let data = fs::read(&t.path).map_err(|e| e.to_string())?; let ext = t.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase(); let (l, r, from) = audio::decode(data, &ext)?;
+        Ok::<_, String>(thread::scope(|s| { let a = s.spawn(|| audio::resample(&l, from, sr)); let b = audio::resample(&r, from, sr); (a.join().unwrap(), b) })) };
+    // Lo que el motor propio no abra (WMV, WMA, WEBM, AC-3…) se intenta con el complemento de vídeo.
+    #[cfg(not(target_os = "android"))] let (l, r) = if is_extra(&t.path) { crate::film::sound(&t.path, sr)? } else { own().or_else(|e| crate::film::sound(&t.path, sr).map_err(|_| e))? };
+    #[cfg(target_os = "android")] let (l, r) = own()?;
+    let q = sr as f64;
     let (wave, bpm, first, key) = thread::scope(|s| { let k = s.spawn(|| analysis::key(&l, &r, q)); let (w, env) = analysis::bands(&l, &r, q); let (b, f) = analysis::tempo(&env, q); (w, b, f, k.join().unwrap()) });
     Ok((Pcm { l, r }, wave, bpm, first / q, key))
 }

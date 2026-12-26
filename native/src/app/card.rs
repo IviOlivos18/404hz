@@ -1,15 +1,15 @@
 //! Controlador con tarjeta de sonido propia: al conectarlo pregunta una sola vez por dónde oír y lo recuerda.
 use super::*;
 #[derive(Default)]
-pub struct Card { look: Option<(String, u8, Instant)>, ask: Option<(String, String)>, using: Option<(String, String)> }
+pub struct Card { /// Lista de tarjetas que se espera para mirar si ya está la del controlador.
+    wait: Option<u32>, look: Option<(String, u8, Instant)>, ask: Option<(String, String)>, using: Option<(String, String)> }
 impl App {
     /// Los mandos funcionan desde el primer momento; el sonido del aparato tarda un poco más en aparecer.
     pub fn card_here(&mut self, name: String) { if self.shot.is_some() && std::env::var_os("HZ404_CARD").is_none() { return; } self.x.card.look = Some((name, 0, Instant::now())); }
     pub fn card_tick(&mut self) {
-        // Con música sonando no se toca la salida: espera a que pare.
-        if (0..2).any(|d| self.playing(d)) || self.rec.is_some() { return; }
         let Some((name, n, t)) = self.x.card.look.clone() else { return }; if t.elapsed() < Duration::from_millis(700) { return; }
-        let Some(card) = output::card_of(&name) else { self.x.card.look = (n < 8).then(|| (name, n + 1, Instant::now())); return }; self.x.card.look = None; self.x.card.using = Some((name.clone(), card.clone()));
+        match self.x.card.wait { None => { self.find_cards(); self.x.card.wait = Some(self.x.carded); return; } Some(k) if k == self.x.carded => return, _ => self.x.card.wait = None }
+        let Some(card) = output::card_of(&name, &self.devices) else { self.x.card.look = (n < 8).then(|| (name, n + 1, Instant::now())); return }; self.x.card.look = None; self.x.card.using = Some((name.clone(), card.clone()));
         if self.store.routes.iter().any(|r| r.card.as_ref() == Some(&card)) { if self.routes != self.store.routes && self.reopen(self.store.routes.clone()) { self.status = format!("{name}: sonido listo"); } } else if !self.store.asked.contains(&name) { self.x.card.ask = Some((name, card)); }
     }
     /// Si se va una tarjeta que sonaba, sigue lo demás; sin Master, vuelve a la salida del equipo. La elección se conserva para la próxima vez.

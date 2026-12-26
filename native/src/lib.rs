@@ -1,15 +1,20 @@
 //! Entradas de escritorio y Android para el mismo motor de audio.
+#![recursion_limit = "256"]
 #[cfg(not(target_os = "android"))]
 mod app;
 #[cfg(target_os = "android")]
 mod android;
 mod dsp;
+#[cfg(not(target_os = "android"))]
+mod film;
 mod library;
 #[cfg(not(target_os = "android"))]
 mod midi;
 mod mixer;
 mod mobile;
 mod output;
+#[cfg(not(target_os = "android"))]
+mod screen;
 mod widgets;
 mod youtube;
 

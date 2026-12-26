@@ -31,7 +31,20 @@ La APK usa [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor),
 
 ## Antes de instalar
 
-Los instaladores no llevan certificado de pago, así que Windows y macOS muestran un aviso la primera vez. Para usar YouTube (solo vídeos con licencia Creative Commons) hacen falta `yt-dlp` y `ffmpeg`.
+Los instaladores no llevan certificado de pago, así que Windows y macOS muestran un aviso la primera vez. Para usar YouTube (solo vídeos con licencia Creative Commons) hace falta `yt-dlp`. El vídeo y algunos formatos (WMV, WMA, WEBM) usan `ffmpeg`: si no lo tienes, la pestaña **VÍDEO** del mezclador lo instala con un botón.
+
+## Vídeo y efectos
+
+En **VÍDEO** ves el vídeo de cada canción, la transición entre los dos platos y la ventana de salida para el proyector. **Configuración → Efectos** sirve para crear efectos de imagen y de sonido uniendo otros, y en la **Tienda** hay más, gratis.
+
+También puedes traer un efecto de imagen en un archivo `.glsl`. Dentro va solo el cuerpo: `p` es el punto, `src(p)` el color, `amt` la fuerza, `beat` el pulso y `time` los segundos.
+
+    // Rojo puro
+    return mix(src(p), vec3(1.,0.,0.), amt);
+
+## Cuadrar dos canciones
+
+Con la canción sonando, arrastra la onda o el disco: se adelanta o se atrasa unos milisegundos sin parar. Con Shift haces scratch. En pausa se mueve libre.
 
 ## Compilar
 

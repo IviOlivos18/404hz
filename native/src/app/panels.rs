@@ -48,7 +48,7 @@ impl App {
     // ---- Mezclador ----
     pub fn mixer(&mut self, ui: &mut Ui, q: Rect) {
         panel(ui, q, None); let w = (q.width() - 16.0) / 4.0; for (i, s) in ["AUDIO", "VÍDEO", "SCRATCH", "MASTER"].iter().enumerate() { let b = r(q.left() + 8.0 + i as f32 * w, q.top() + 3.0, w, 27.0); let x = ui.interact(b, ui.scope_id().with(("mesa", i)), Sense::click()); let on = self.x.p.mix == i; text(ui, b.center(), Align2::CENTER_CENTER, s, bold(10.0), if on || x.hovered() { pal().ink } else { pal().dim }, w); if on { ui.painter().rect_filled(r(b.left() + 8.0, b.bottom() - 2.0, w - 16.0, 2.0), 0.0, pal().hot); } if x.clicked() { self.x.p.mix = i; } }
-        let a = Rect::from_min_max(pos2(q.left() + 12.0, q.top() + 38.0), q.max - vec2(12.0, 10.0)); match self.x.p.mix { 0 => self.mix_audio(ui, q), 1 => { text(ui, a.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, "El vídeo llega en el siguiente bloque.", font(11.5), pal().ink, a.width()); text(ui, a.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, "Mientras, está en la app anterior.", font(10.5), pal().dim, a.width()); } 2 => self.mix_scratch(ui, a), _ => self.mix_master(ui, a) }
+        let a = Rect::from_min_max(pos2(q.left() + 12.0, q.top() + 38.0), q.max - vec2(12.0, 10.0)); match self.x.p.mix { 0 => self.mix_audio(ui, q), 1 => self.mix_video(ui, a), 2 => self.mix_scratch(ui, a), _ => self.mix_master(ui, a) }
     }
     fn mix_scratch(&mut self, ui: &mut Ui, a: Rect) {
         let low = 104.0; let wh = a.height() - low; let half = (a.width() - 72.0) / 2.0;
