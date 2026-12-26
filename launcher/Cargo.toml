@@ -1,8 +1,8 @@
 [package]
 name = "hz404-launcher"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
-description = "Lanzador de 404 Hz: instala, actualiza y abre la app"
+description = "Launcher de Ivi Olivos: instala, actualiza y abre sus proyectos"
 default-run = "hz404-launcher"
 
 [dependencies]

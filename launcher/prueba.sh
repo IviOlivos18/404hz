@@ -15,7 +15,7 @@ trap 'pkill -f "^$T/" 2>/dev/null; kill $W $X 2>/dev/null; rm -rf "$T"' EXIT
 export DISPLAY=$D LIBGL_ALWAYS_SOFTWARE=1 HZ404_UPDATES=http://127.0.0.1:$P HZ404_LAUNCHER_DATA=$T/inst XDG_DATA_HOME=$T/share HZ404_DATA=$T/datos HZ404_SHOT=$T/s.ppm PIPEWIRE_NODE=ninguno; unset WAYLAND_DISPLAY; sleep 1
 cp "$L/hz404-launcher" "$T/Launcher"
 sirve(){ rm -rf "$T/web/"*; mkdir -p "$T/v"; rm -rf "$T/v/"*; printf '%b' "$2" > "$T/v/404Hz-linux-x86_64"; [ "$3" = real ] && cp "$HOME/.cache/404hz-publicar/release/hz404" "$T/v/404Hz-linux-x86_64"; [ -n "$4" ] && cp "$L/hz404-launcher" "$T/v/404Hz-Launcher-linux-x86_64"; XDG_CONFIG_HOME=$HOME/.config "$L/publicar" firmar "$T/v" "$1" "${4:-1.0.0}" "Nota de la $1" >/dev/null; cp "$T/v/"* "$T/web/"; }
-abre(){ "$T/Launcher" > "$T/log" 2>&1 & A=$!; }
+abre(){ "$T/Launcher" --abrir 404hz > "$T/log" 2>&1 & A=$!; }
 fin(){ for i in $(seq ${1:-60}); do kill -0 $A 2>/dev/null || return 0; sleep .2; done; return 1; }
 ver(){ python3 -I -c "import json;print(json.load(open('$T/inst/instalada.json'))['version'])" 2>/dev/null; }
 ok(){ if eval "$2"; then echo "ok    $1"; else echo "FALLA $1 (versión $(ver)) $(tail -2 "$T/log")"; fi; }
