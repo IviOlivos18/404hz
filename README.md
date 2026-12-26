@@ -1,69 +1,66 @@
 # 404 Hz
 
-Mezclador de DJ de dos platos. La edición principal es la de escritorio para macOS, Windows y Linux.
+Tu cabina de DJ para Windows, macOS y Linux. Creada por Ivi Olivos.
 
-    npm install
-    npm run core       # compila el motor en Rust (necesita cargo; sin él la app funciona, más lenta)
-    npm start          # app de escritorio
-    npm run dist       # instalador para el sistema en el que lo ejecutas
+Elige una de las dos descargas:
 
-También funciona abriendo `index.html` en Chrome o Edge.
+## Solo 404 Hz
 
-El botón **Pro** abre el menú de vistas (Pro, Esencial, Biblioteca y Vídeo): elige qué paneles se ven, la altura de las ondas y el estilo de los discos. A su izquierda va tu nombre de DJ, que se añade a las grabaciones. En **Menú** están Sandbox, Cuantizar, Automix, Controlador, Audio, Teléfono y Grabar. En la app de escritorio, **CPU** muestra el porcentaje usado por los procesos de 404 Hz.
+**[Descargar 404 Hz](https://github.com/IviOlivos18/404hz/releases/latest)**. Instala 404 Hz y la mantiene al día.
 
-Arrastra los discos o las ondas con el ratón para mover la pista. **Tab** cambia de plato activo, Espacio lo reproduce, Intro carga en él la pista elegida y ← → lo mueven un pulso. El resto de teclas están en **Configuración → Teclado**.
-
-A la izquierda de la biblioteca están las carpetas: listas, búsquedas guardadas, discos del equipo y plataformas. Fija una carpeta con ☆ para tenerla arriba y dale un color con clic derecho; los colores de la interfaz se cambian en el menú **Pro**. El buscador se cierra al cargar una pista o con Esc. El calendario de la cabecera abre la **Agenda**: música, Automix, grabación o avisos a una hora, con la app abierta. El buscador admite filtros como `bpm:120-128 tono:mim`. En **Sampler**, crea un banco para usar tus archivos o capturar loops de los platos.
-
-Arrastra pistas a **Preparación** para tenerlas a mano o a **Automix** para reproducirlas en orden. Ambas listas se guardan al cerrar 404 Hz. Usa **Preescuchar** para oír la pista seleccionada por los audífonos. En el panel de ondas puedes elegir **Capas**, **Espectro** o **Pulsos**.
-
-Abre la pestaña **YouTube** en la biblioteca para buscar videos musicales por título o pegar un enlace. La búsqueda prioriza videos oficiales, audio oficial y canciones publicadas por artistas, y omite resultados de conciertos, entrevistas y reseñas. Arrastra cualquier resultado al plato A o B, a una lista o a Automix, o pulsa A/B: 404 Hz baja su audio con yt-dlp y lo guarda para la próxima vez. También puedes enlazar un archivo de tu equipo. **Configurar yt-dlp** permite indicar la ruta del ejecutable.
-
-En **Audio**, configura los audífonos y carga una pista. Pulsa **Sandbox** para ensayar por audífonos y ver el avance del master en vivo. Al pulsar **Salir de Sandbox**, vuelves a los platos en su posición en vivo. Los cambios de mezcla y hot cues del ensayo se descartan. Cierra el vídeo y detén Automix antes de entrar.
-
-## 404 Hz móvil
-
-La edición móvil usa el motor de audio en Rust de `native/`. En vertical muestra los dos platos apilados y en horizontal, si hay espacio, los pone lado a lado. Gira con el dedo sobre el borde de un disco para mover la pista o hacer scratch. En **Biblioteca** puedes importar audio, elegir el plato de destino y cargar una pista. Abre **Controles del plato** para ver Sync, loops, hot cues y ajustes del canal. En **Audio** puedes ajustar el master y habilitar la preescucha cuando usas un divisor estéreo.
-
-Para usar Android como mando, conecta ambos dispositivos a la misma red local. En Electron abre **Menú → Teléfono**. En el escritorio nativo, abre el icono de teléfono y pulsa **Activar en el teléfono**. En Android toca **Escritorio → Escanear QR**, autoriza la cámara y escanea el código que aparece en la computadora. También puedes pegar el enlace. El QR se lee en el teléfono y la conexión funciona por la red local aunque el Wi-Fi no tenga Internet. Toca **Desconectar** para volver a la mezcla del teléfono.
-
-En **Biblioteca → YouTube**, busca videos musicales por título o pega un enlace y elige **A** o **B**. También puedes usar **Arrastrar** y soltar el resultado en uno de los platos de la pantalla. 404 Hz baja el audio de cualquier resultado y lo guarda con la biblioteca móvil. Android busca dentro de la categoría **Videos musicales** de YouTube Music. También puedes buscar en YouTube y usar **Compartir → 404 Hz**. La vista previa de escritorio busca metadatos con `yt-dlp`.
-
-Para revisar la interfaz táctil desde el escritorio, ejecuta:
-
-    cargo run --release --manifest-path native/Cargo.toml -- --mobile
-
-Para generar un APK de prueba de Android 8 o superior, usa JDK 17, Gradle 8.11.1, Android SDK 35, Build Tools 35 y un NDK r28 o posterior. Con el SDK y el NDK configurados, ejecuta:
-
-    rustup target add aarch64-linux-android x86_64-linux-android
-    cargo install cargo-ndk --locked
-    native/android/build-apk.sh
-
-El script genera `native/android/app/build/outputs/apk/debug/app-debug.apk` para ARM64 y emuladores x86-64.
-
-El [Launcher para Android](https://github.com/IviOlivos18/404hz/releases/tag/android) descarga e instala la edición móvil de 404 Hz. Android pide autorización para instalar desde el Launcher y muestra la confirmación. Con 404 Hz instalado, puedes abrirlo desde el Launcher sin Internet. Para compilar el Launcher por separado, ejecuta `gradle -p native/android :launcher:assembleDebug` en el mismo entorno de Android.
-
-Los instaladores de los tres sistemas se generan en GitHub Actions (`.github/workflows/build.yml`):
-súbelo a un repositorio y lanza el flujo "Instaladores". No van firmados: macOS y Windows
-mostrarán un aviso al abrirlos hasta que añadas tus certificados.
-
-| Archivo | Qué hace |
+| Sistema | Archivo |
 |---|---|
-| `worklet.js` | Reproducción, scratch, loops y key lock en el hilo de audio |
-| `worker.js` | BPM, rejilla, tonalidad, onda y pistas demo |
-| `engine.js` | Canales, efectos, mezcla, cascos, sampler y grabación |
-| `video.js` | Mezcla y efectos de vídeo (WebGL) |
-| `store.js` | Catálogo de la tienda: añade aquí efectos, visuales, packs y temas |
-| `midi.js` | Controladores: perfiles, aprendizaje y luces |
-| `linux-audio.js`, `preload.js` | Audífonos del controlador (canales 3-4) en Linux |
-| `sources.js` | iTunes/Apple Music, listas M3U y búsqueda de metadatos de YouTube (yt-dlp) |
-| `native/` | Nueva app entera en Rust, en construcción. `cd native && cargo run --release` |
-| `core/`, `core.js` | Motor en Rust: abre, remuestrea y analiza MP3, FLAC, WAV, AIFF y OGG. `npm run core` lo compila |
-| `catalogs.js` | Jamendo, ccMixter e Internet Archive, solo con licencia libre |
-| `disk.js` | Carpetas del equipo |
-| `browser.js` | Árbol de carpetas, búsqueda, plataformas y vistas |
-| `sampler.js`, `jog.js` | Bancos de sonidos y dibujo de los discos |
-| `schedule.js` | Agenda |
-| `settings.js` | Configuración y teclado |
-| `remote.js`, `remote.html` | Mando desde el teléfono por la red local |
-| `library.js`, `app.js` | Biblioteca e interfaz |
+| Windows 10 o más nuevo (64 bits) | `404Hz-Instalador-Windows.exe` |
+| macOS 11 o más nuevo | `404Hz-Instalador-Mac.dmg` |
+| Ubuntu 22.04, Debian 12 o más nuevos | `404Hz-Instalador-Linux.deb` |
+| Otros Linux | `404Hz-Launcher-linux-x86_64` (dale permiso de ejecución) |
+
+## HelloScript Launcher
+
+Para tener 404 Hz y el resto de los proyectos de Ivi Olivos en una sola app, en computadora o en teléfono: **[descargar HelloScript Launcher](https://github.com/IviOlivos18/helloscript-launcher/releases/latest)**. Tiene su [propio repositorio](https://github.com/IviOlivos18/helloscript-launcher).
+
+## Android
+
+[Descargar HelloScript Launcher](https://github.com/IviOlivos18/helloscript-launcher/releases/latest) para Android (el archivo `.apk`). Ábrelo, toca **Instalar** en 404 Hz y confirma la instalación en Android. También puedes descargar la [APK de 404 Hz](https://github.com/IviOlivos18/404hz/releases/tag/android) directamente.
+
+La app es el mando de 404 Hz en tu computadora. Al abrirla ves la **Cabina**: mueves los dos discos, los volúmenes y el crossfader, y todo ocurre en la computadora. También cargas canciones de tu biblioteca o de YouTube.
+
+La primera vez, activa **Configuración → Teléfono** en la computadora y toca **Escanear código** en Android. Los dos equipos deben usar el mismo wifi. Después se conecta sola. Si no conecta, pulsa **Permitir teléfono** en la computadora. Con **Mezclar solo en este teléfono** la usas sin computadora.
+
+Las canciones se eligen en una ventana, de tus carpetas o de YouTube. Tu música viaja por el wifi de casa; buscar en YouTube necesita internet.
+
+La APK usa [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor), con licencia GPL-3.0, y se distribuye bajo esa licencia.
+
+## Antes de instalar
+
+Los instaladores no llevan certificado de pago, así que Windows y macOS muestran un aviso la primera vez. Para usar YouTube (solo vídeos con licencia Creative Commons) hace falta `yt-dlp`. El vídeo y algunos formatos (WMV, WMA, WEBM) usan `ffmpeg`: si no lo tienes, la pestaña **VÍDEO** del mezclador lo instala con un botón.
+
+## Vídeo y efectos
+
+En **VÍDEO** ves el vídeo de cada canción, la transición entre los dos platos y la ventana de salida para el proyector. **Configuración → Efectos** sirve para crear efectos de imagen y de sonido uniendo otros, y en la **Tienda** hay más, gratis.
+
+También puedes traer un efecto de imagen en un archivo `.glsl`. Dentro va solo el cuerpo: `p` es el punto, `src(p)` el color, `amt` la fuerza, `beat` el pulso y `time` los segundos.
+
+    // Rojo puro
+    return mix(src(p), vec3(1.,0.,0.), amt);
+
+## Sampler y teclado
+
+Suelta una canción o un sonido sobre un pad del **Sampler** para usarlo ahí. Con el teclado, reproducir, cue, parar y sync tienen una sola tecla cada uno y actúan sobre el plato seleccionado; con Tab cambias de plato. Se ajustan en **Configuración → Teclado**.
+
+## Cuadrar dos canciones
+
+Con la canción sonando, arrastra la onda o el disco: se adelanta o se atrasa unos milisegundos sin parar. Con Shift haces scratch. En pausa se mueve libre.
+
+## Compilar
+
+    cargo run --release --manifest-path native/Cargo.toml
+
+Para compilar las APK usa JDK 17, Gradle 8.11.1, Android SDK 35, un NDK r28 y los targets de Rust `aarch64-linux-android` y `x86_64-linux-android`. Instala `cargo-ndk` para compilar la app.
+
+    native/android/build-apk.sh
+    gradle -p native/android :launcher:assembleDebug
+
+- `native/`: la app
+- `core/`: motor que abre y analiza las pistas
+- `launcher/`: lo que instala y actualiza «Solo 404 Hz». Sale de [HelloScript Launcher](https://github.com/IviOlivos18/helloscript-launcher)
