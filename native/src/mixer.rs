@@ -8,7 +8,7 @@ pub enum Cmd {
     #[allow(dead_code)]
     Shift(usize, f64),
     Load(usize, Arc<Pcm>, f64, f64), Grid(usize, f64, f64), Play(usize, bool), Seek(usize, f64), Jump(usize, f64), Scratch(usize, bool), Drag(usize, f64), Loop(usize, Option<(f64, f64)>),
-    Pitch(usize, f64), Sync(usize, bool), KeyLock(usize, bool), Bend(usize, f64), Hold(usize, f64), Trim(usize, f32), Eq(usize, usize, f32), Filter(usize, f32), Vol(usize, f32), Pfl(usize, bool), Fx(usize, FxSet),
+    Pitch(usize, f64), Sync(usize, bool), KeyLock(usize, bool), Bend(usize, f64), Nudge(usize, f64), Hold(usize, f64), Trim(usize, f32), Eq(usize, usize, f32), Filter(usize, f32), Vol(usize, f32), Pfl(usize, bool), Fx(usize, FxSet),
     Cross(f32), Master(f32), CueMix(f32), CueVol(f32), PadVol(f32), Pad(usize), StopPads,
     /// Efecto en el master, corte del crossfader, silencio al ir atrás, copiar un plato en el otro y ensayo aparte.
     FxSlot(usize, usize, FxSet), Roll(usize, Option<(f64, f64)>), MasterFx(FxSet), Cut(bool), MuteBack(usize, bool), Double(usize), Sandbox(bool),
@@ -29,13 +29,14 @@ impl Shared {
 }
 
 struct Channel {
-    p: Player, bpm: f64, first: f64, pitch: f64, sync: bool, synced: Option<f64>, bend: f64, hold: f64, sent: f64,
+    p: Player, bpm: f64, first: f64, pitch: f64, sync: bool, synced: Option<f64>, bend: f64, hold: f64, sent: f64, /// Empujón del plato: muestras que faltan por adelantar y desfase elegido, en tiempos, para que Sync lo respete.
+    push: f64, off: f64,
     trim: Smooth, eq: [Smooth; 3], eqf: [Biquad; 3], lp: Smooth, hp: Smooth, lpf: Biquad, hpf: Biquad, fx: Fx, more: [Fx; 2], slip: Option<f64>, vol: Smooth, xf: Smooth, pfl: Smooth, peak: f32, mute: bool, back: Smooth,
 }
 impl Channel {
     fn new(sr: f32) -> Self {
         let g = |v| Smooth::new(v, sr, 0.012);
-        let mut c = Self { p: Player::new(), bpm: 120.0, first: 0.0, pitch: 0.0, sync: false, synced: None, bend: 0.0, hold: 0.0, sent: 1.0, trim: g(1.0), eq: [g(0.0); 3], eqf: [Biquad::default(); 3], lp: g(20000f32.ln()), hp: g(10f32.ln()), lpf: Biquad::default(), hpf: Biquad::default(), fx: Fx::new(sr), more: [Fx::new(sr), Fx::new(sr)], slip: None, vol: g(1.0), xf: g(1.0), pfl: g(0.0), peak: 0.0, mute: false, back: g(1.0) };
+        let mut c = Self { p: Player::new(), bpm: 120.0, first: 0.0, pitch: 0.0, sync: false, synced: None, bend: 0.0, hold: 0.0, sent: 1.0, push: 0.0, off: 0.0, trim: g(1.0), eq: [g(0.0); 3], eqf: [Biquad::default(); 3], lp: g(20000f32.ln()), hp: g(10f32.ln()), lpf: Biquad::default(), hpf: Biquad::default(), fx: Fx::new(sr), more: [Fx::new(sr), Fx::new(sr)], slip: None, vol: g(1.0), xf: g(1.0), pfl: g(0.0), peak: 0.0, mute: false, back: g(1.0) };
         c.tune(sr, 1); c
     }
     /// Sigue sonando justo donde va el otro. Devuelve el audio que tenía.
@@ -53,17 +54,20 @@ impl Channel {
 struct Voice { pad: usize, at: usize, trial: bool }
 
 /// `ch` son los platos que se manejan. En Sandbox son los de ensayo y los del público pasan a `live`.
-pub struct Mixer { live: [Channel; 2], sandbox: bool, t_master: Smooth, t_pad: Smooth, solo: Smooth, mfx: Fx, cut: bool, cross: f32, pub sr: f64, sh: Arc<Shared>, ch: [Channel; 2], master: Smooth, limit: Limiter, cue_a: Smooth, cue_b: Smooth, cue_vol: Smooth, pads: Vec<Vec<f32>>, voices: Vec<Voice>, pad_vol: Smooth, since: usize, peak: f32 }
+pub struct Mixer { live: [Channel; 2], sandbox: bool, t_master: Smooth, t_pad: Smooth, solo: Smooth, mfx: Fx, cut: bool, cross: f32, pub sr: f64, sh: Arc<Shared>, ch: [Channel; 2], master: Smooth, limit: Limiter, cue_a: Smooth, cue_b: Smooth, cue_vol: Smooth, pads: Vec<Vec<f32>>, voices: Vec<Voice>, pad_vol: Smooth, since: usize, peak: f32, /// Cada plato por separado, antes de su fader: para un mezclador externo.
+    pub tap: [Vec<S>; 2] }
 const STEP: usize = 32;
+/// Cada cuántas muestras se ajusta la velocidad, y cuánto puede cambiarla el plato: un 4 % apenas se nota.
+const EVERY: usize = 768; const NUDGE: f64 = 0.04;
 impl Mixer {
     pub fn new(sr: f64, sh: Arc<Shared>) -> Self {
         let s = sr as f32; let g = |v| Smooth::new(v, s, 0.012);
-        Self { live: [Channel::new(s), Channel::new(s)], sandbox: false, t_master: g(1.0), t_pad: g(0.7), solo: g(0.0), mfx: Fx::new(s), cut: false, cross: 0.5, sr, sh, ch: [Channel::new(s), Channel::new(s)], master: g(1.0), limit: Limiter::new(s), cue_a: g(1.0), cue_b: g(0.0), cue_vol: g(0.8), pads: (0..24).map(|i| pad(i, s)).collect(), voices: Vec::with_capacity(32), pad_vol: g(0.7), since: 0, peak: 0.0 }
+        Self { live: [Channel::new(s), Channel::new(s)], sandbox: false, t_master: g(1.0), t_pad: g(0.7), solo: g(0.0), mfx: Fx::new(s), cut: false, cross: 0.5, sr, sh, ch: [Channel::new(s), Channel::new(s)], master: g(1.0), limit: Limiter::new(s), cue_a: g(1.0), cue_b: g(0.0), cue_vol: g(0.8), pads: (0..24).map(|i| pad(i, s)).collect(), voices: Vec::with_capacity(32), pad_vol: g(0.7), since: 0, peak: 0.0, tap: [vec![[0.0; 2]; 1024], vec![[0.0; 2]; 1024]] }
     }
     fn command(&mut self, c: Cmd) {
         let sr = self.sr;
         match c {
-            Cmd::Load(d, pcm, bpm, first) => { let c = &mut self.ch[d]; if let Some(old) = c.p.load(Some(pcm)) { let _ = self.sh.trash.push(old); } c.bpm = bpm; c.first = first; c.slip = None; c.hold = 0.0; c.bend = 0.0; c.sent = 1.0; c.p.seek(first); }
+            Cmd::Load(d, pcm, bpm, first) => { let c = &mut self.ch[d]; if let Some(old) = c.p.load(Some(pcm)) { let _ = self.sh.trash.push(old); } c.bpm = bpm; c.first = first; c.slip = None; c.hold = 0.0; c.bend = 0.0; c.push = 0.0; c.off = 0.0; c.sent = 1.0; c.p.seek(first); }
             Cmd::Grid(d, bpm, first) => { self.ch[d].bpm = bpm; self.ch[d].first = first; }
             Cmd::Play(d, on) => { let p = &mut self.ch[d].p; if p.pcm.is_some() { if on && p.pos >= p.len() - 1.0 { p.seek(0.0); } p.playing = on; } }
             Cmd::Seek(d, p) => { self.ch[d].slip = None; self.ch[d].p.seek(p) }
@@ -73,9 +77,11 @@ impl Mixer {
             Cmd::Drag(d, x) => self.ch[d].p.drag(x),
             Cmd::Loop(d, l) => self.ch[d].p.lp = l.filter(|(s, e)| e - s > 16.0),
             Cmd::Pitch(d, v) => self.ch[d].pitch = v,
-            Cmd::Sync(d, on) => { self.ch[d].sync = on; if !on { self.ch[d].synced = None; } }
+            Cmd::Sync(d, on) => { self.ch[d].off = 0.0; self.ch[d].sync = on; if !on { self.ch[d].synced = None; } }
             Cmd::KeyLock(d, on) => self.ch[d].p.keylock = on,
             Cmd::Bend(d, v) => self.ch[d].bend = v,
+            // Como mucho 12 ms pendientes: al soltar el plato, la canción deja de moverse casi al momento.
+            Cmd::Nudge(d, x) => { let c = &mut self.ch[d]; let most = 0.012 * sr; if x * c.push < 0.0 { c.push = 0.0; } c.push = (c.push + x).clamp(-most, most); }
             Cmd::Hold(d, v) => self.ch[d].hold = v,
             Cmd::Trim(d, v) => self.ch[d].trim.to = (v * 2.0).powf(1.7),
             Cmd::Eq(d, b, v) => self.ch[d].eq[b].to = if v < 0.5 { -40.0 * (1.0 - 2.0 * v).powf(1.6) } else { 9.0 * (2.0 * v - 1.0) },
@@ -108,18 +114,19 @@ impl Mixer {
         if c.sync && c.p.pcm.is_some() && opl {
             let (mut k, mut q) = (1.0, obpm / c.bpm); while q > 1.42 { q /= 2.0; k *= 2.0; } while q < 0.71 { q *= 2.0; k /= 2.0; } c.synced = Some(q);
             if c.p.playing && op && !c.p.scr && !oscr && c.hold == 0.0 && (c.p.v - c.sent).abs() < 0.01 {
-                let mut e = ob / k - c.beat_pos(sr); e -= e.round(); if e.abs() > 0.06 { let b = c.beat(sr); c.p.shift(e * b); } else if e.abs() > 0.006 { q *= 1.0 + (e * 0.5).clamp(-0.02, 0.02); }
+                let mut e = ob / k + c.off - c.beat_pos(sr); e -= e.round(); if e.abs() > 0.06 { let b = c.beat(sr); c.p.shift(e * b); } else if e.abs() > 0.006 { q *= 1.0 + (e * 0.5).clamp(-0.02, 0.02); }
             } r = Some(q);
         } else { c.synced = None; }
-        let v = r.unwrap_or(c.rate()) * (1.0 + c.bend + c.hold); c.bend = if c.bend.abs() < 0.002 { 0.0 } else { c.bend * 0.88 }; c.sent = v; c.p.rate = v;
+        let base = r.unwrap_or(c.rate()); let mut nudge = 0.0; if c.push != 0.0 { if c.p.playing && !c.p.scr { nudge = (c.push / (0.06 * sr)).clamp(-NUDGE, NUDGE); let went = nudge * base * EVERY as f64; c.push -= went; if c.push.abs() < 1.0 { c.push = 0.0; } if c.synced.is_some() { c.off += went / c.beat(sr); } } else { c.push = 0.0; } }
+        let v = base * (1.0 + c.bend + c.hold + nudge); c.bend = if c.bend.abs() < 0.002 { 0.0 } else { c.bend * 0.88 }; c.sent = v; c.p.rate = v;
     }
-    fn render(ch: &mut [Channel; 2], sr: f64, o: &mut [S], q: &mut [S]) {
-        let n = o.len(); for c in ch {
+    fn render(ch: &mut [Channel; 2], sr: f64, o: &mut [S], q: &mut [S], mut tap: Option<(&mut [Vec<S>; 2], usize)>) {
+        let n = o.len(); for (d, c) in ch.iter_mut().enumerate() {
             c.tune(sr as f32, n); let ph = c.beat_pos(sr); let secs = (60.0 / (c.bpm * c.rate()).max(1.0)) as f32; c.fx.tick(secs, ph); for f in &mut c.more { f.tick(secs, ph); } c.back.to = if c.mute && c.p.v < -0.02 { 0.0 } else { 1.0 }; let pcm = c.p.pcm.clone(); // un Arc: no copia el audio
             for i in 0..n {
                 let mut x = pcm.as_ref().map_or([0.0; 2], |p| c.p.next(p)); let g = c.trim.next() * c.back.next(); x = [x[0] * g, x[1] * g];
                 for b in &mut c.eqf { x = b.run(x); } x = c.hpf.run(c.lpf.run(x)); x = c.fx.run(x); for f in &mut c.more { x = f.run(x); }
-                c.peak = c.peak.max(x[0].abs()).max(x[1].abs()); let (v, p) = (c.vol.next() * c.xf.next(), c.pfl.next());
+                c.peak = c.peak.max(x[0].abs()).max(x[1].abs()); if let Some((t, at)) = &mut tap && let Some(y) = t[d].get_mut(*at + i) { *y = x; } let (v, p) = (c.vol.next() * c.xf.next(), c.pfl.next());
                 for k in 0..2 { o[i][k] += x[k] * v; q[i][k] += x[k] * p; }
             }
             if let Some(s) = &mut c.slip { *s += c.p.v * n as f64; }
@@ -129,12 +136,12 @@ impl Mixer {
     pub fn process(&mut self, out: &mut [S], cue: &mut [S]) {
         let t0 = Instant::now(); let total = out.len(); while let Some(c) = self.sh.cmds.pop() { self.command(c); }
         let rec = self.sh.recording.load(Relaxed);
-        for (o, q) in out.chunks_mut(STEP).zip(cue.chunks_mut(STEP)) {
-            let n = o.len(); self.since += n; if self.since >= 768 { self.since = 0; for d in 0..2 { Self::follow(&mut self.ch, self.sr, d); if self.sandbox { Self::follow(&mut self.live, self.sr, d); } } }
+        for (k, (o, q)) in out.chunks_mut(STEP).zip(cue.chunks_mut(STEP)).enumerate() {
+            let n = o.len(); self.since += n; if self.since >= EVERY { self.since = 0; for d in 0..2 { Self::follow(&mut self.ch, self.sr, d); if self.sandbox { Self::follow(&mut self.live, self.sr, d); } } }
             o.fill([0.0; 2]); q.fill([0.0; 2]);
             // En Sandbox el público oye `live`; el ensayo solo va a los audífonos.
             let (mut t, mut tq) = ([[0.0; 2]; STEP], [[0.0; 2]; STEP]); let test = self.sandbox;
-            if test { Self::render(&mut self.live, self.sr, o, q); Self::render(&mut self.ch, self.sr, &mut t[..n], &mut tq[..n]); self.solo.to = self.ch.iter().any(|c| c.pfl.to > 0.0) as u8 as f32; } else { Self::render(&mut self.ch, self.sr, o, q); }
+            if test { Self::render(&mut self.live, self.sr, o, q, Some((&mut self.tap, k * STEP))); Self::render(&mut self.ch, self.sr, &mut t[..n], &mut tq[..n], None); self.solo.to = self.ch.iter().any(|c| c.pfl.to > 0.0) as u8 as f32; } else { Self::render(&mut self.ch, self.sr, o, q, Some((&mut self.tap, k * STEP))); }
             let air = if test { &self.live } else { &self.ch }; let c = &air[(!air[0].p.playing && air[1].p.playing) as usize]; let (secs, ph) = ((60.0 / (c.bpm * c.rate()).max(1.0)) as f32, c.beat_pos(self.sr)); self.mfx.tick(secs, ph);
             for i in 0..n {
                 let (mut x, mut z) = (0.0, 0.0); for v in &mut self.voices { let s = self.pads[v.pad].get(v.at).copied().unwrap_or(0.0); if v.trial { z += s } else { x += s } v.at += 1; } x *= self.pad_vol.next();
@@ -171,6 +178,13 @@ mod tests {
         let p = |d: usize, b: f64| s.deck[d].pos.get() / (60.0 / b * SR); let mut e = p(0, 122.0) - p(1, 128.0); e -= e.round(); assert!(e.abs() < 0.01, "fase {e}"); assert!((s.deck[1].rate.get() * 128.0 - 122.0).abs() < 1e-6); }
     #[test] fn keylock_keeps_pitch() { for (lock, f) in [(true, 1000.0), (false, 1100.0)] { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 20.0, 1000.0), 120.0, 0.0)); s.send(Cmd::KeyLock(0, lock)); s.send(Cmd::Pitch(0, 0.1)); s.send(Cmd::Play(0, true)); run(&mut m, 0.5); let a = run(&mut m, 2.0).0; let (x, y) = (hz(&a, f), hz(&a, if lock { 1100.0 } else { 1000.0 })); assert!(x > y * 5.0, "bloqueo {lock}: {x} {y}"); } }
     #[test] fn loop_stays_inside() { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 20.0, 400.0), 120.0, 0.0)); s.send(Cmd::Play(0, true)); s.send(Cmd::Loop(0, Some((24000.0, 72000.0)))); for _ in 0..40 { run(&mut m, 0.1); assert!(s.deck[0].pos.get() < 72001.0); } assert!(s.deck[0].pos.get() >= 24000.0); }
+    /// El plato mueve la canción un poquito, sin pararla ni saltar, y Sync no lo deshace.
+    #[test] fn nudge_is_gentle() {
+        let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 30.0, 400.0), 120.0, 0.0)); s.send(Cmd::Play(0, true)); run(&mut m, 1.0); let at = |s: &Shared| s.deck[0].pos.get(); let sr = m.sr; let a = at(&s); run(&mut m, 1.0); let plain = at(&s) - a;
+        let b = at(&s); let mut last = b; for _ in 0..100 { s.send(Cmd::Nudge(0, 0.0011 * sr)); run(&mut m, 0.01); let k = (at(&s) - last) / (0.01 * sr); last = at(&s); assert!((0.9..1.12).contains(&k), "{k}"); } let more = (at(&s) - b - plain) / sr; assert!((0.02..0.045).contains(&more), "{more}");
+        run(&mut m, 0.5); let c = at(&s); run(&mut m, 1.0); assert!((at(&s) - c - plain).abs() < 0.001 * sr);
+        let (s, mut m) = rig(); for d in 0..2 { s.send(Cmd::Load(d, track(120.0, 40.0, 400.0), 120.0, 0.0)); s.send(Cmd::Play(d, true)); } s.send(Cmd::Sync(1, true)); run(&mut m, 1.0); for _ in 0..50 { s.send(Cmd::Nudge(1, 0.0011 * m.sr)); run(&mut m, 0.01); } run(&mut m, 3.0); let gap = (s.deck[1].pos.get() - s.deck[0].pos.get()) / m.sr; assert!((0.012..0.035).contains(&gap), "{gap}");
+    }
     #[test] fn scratch_follows_hand() { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 20.0, 400.0), 120.0, 0.0)); s.send(Cmd::Seek(0, 100000.0)); s.send(Cmd::Scratch(0, true)); s.send(Cmd::Drag(0, -20000.0)); run(&mut m, 0.5); assert!((s.deck[0].pos.get() - 80000.0).abs() < 200.0, "{}", s.deck[0].pos.get()); s.send(Cmd::Scratch(0, false)); }
     #[test] fn crossfader_eq_filter_and_cue() { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 60.0, 80.0), 120.0, 0.0)); s.send(Cmd::Play(0, true)); run(&mut m, 0.3); let base = rms(&run(&mut m, 1.0).0);
         s.send(Cmd::Eq(0, 0, 0.0)); run(&mut m, 0.3); let low = hz(&run(&mut m, 1.0).0, 80.0); s.send(Cmd::Eq(0, 0, 0.5)); run(&mut m, 0.3); assert!(hz(&run(&mut m, 1.0).0, 80.0) > low * 20.0);

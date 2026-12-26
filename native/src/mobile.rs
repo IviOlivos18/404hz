@@ -24,6 +24,7 @@ const SECONDS_PER_TURN: f64 = 1.8;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Mix,
+    Sampler,
     Library,
     Youtube,
     Audio,
@@ -68,6 +69,8 @@ pub struct Mobile {
     cross: f32,
     master: f32,
     cue_vol: f32,
+    pack: usize,
+    padvol: f32,
     mode: Mode,
     sh: Arc<Shared>,
     out: Option<Output>,
@@ -116,10 +119,11 @@ impl Mobile {
         #[cfg(not(target_os = "android"))]
         let (import_tx, import_rx) = std::sync::mpsc::channel();
         sh.send(Cmd::Master(0.85));
+        sh.send(Cmd::PadVol(0.7));
         let youtube = Youtube::new(&root);
         let mut app = Self {
             root, tracks, search: String::new(), page: Page::Mix, active: 0,
-            decks: Default::default(), cross: 0.5, master: 0.85, cue_vol: 0.7, mode,
+            decks: Default::default(), cross: 0.5, master: 0.85, cue_vol: 0.7, pack: 0, padvol: 0.7, mode,
             sh, out, sr, workers, importing: false, status, youtube,
             #[cfg(not(target_os = "android"))]
             import_rx,
@@ -397,10 +401,10 @@ impl Mobile {
                 });
             });
         });
-        let tabs = [(Page::Mix, "Mezcla"), (Page::Library, "Biblioteca"), (Page::Audio, "Audio")];
+        let tabs = [(Page::Mix, "Mezcla"), (Page::Sampler, "Sampler"), (Page::Library, "Biblioteca"), (Page::Audio, "Audio")];
         let android = cfg!(target_os = "android");
-        let shares = if android { [0.18, 0.32, 0.18] } else { [1.0 / 3.0; 3] };
-        let width = ui.available_width() - if android { 3.0 } else { 2.0 } * ui.spacing().item_spacing.x;
+        let shares = if android { [0.17, 0.19, 0.24, 0.15] } else { [0.25; 4] };
+        let width = ui.available_width() - if android { 4.0 } else { 3.0 } * ui.spacing().item_spacing.x;
         ui.horizontal(|ui| {
             for ((page, label), share) in tabs.into_iter().zip(shares) {
                 let active = self.page == page || self.page == Page::Youtube && page == Page::Library;
@@ -409,7 +413,7 @@ impl Mobile {
                 }
             }
             #[cfg(target_os = "android")]
-            if ui.add_sized([width * 0.32, TARGET], touch_button("Escritorio", false, pal().hot)).clicked() {
+            if ui.add_sized([width * 0.25, TARGET], touch_button("Escritorio", false, pal().hot)).clicked() {
                 for d in 0..2 { self.release_scratch(d); }
                 if let Err(error) = self.android.open_desktop_remote() {
                     self.status = error;
@@ -824,6 +828,7 @@ impl Mobile {
         ui.add_space(2.0);
         match page {
             Page::Mix => self.mix(ui),
+            Page::Sampler => self.sampler(ui),
             Page::Library => self.library(ui),
             Page::Youtube => self.youtube(ui),
             Page::Audio => {
@@ -891,6 +896,61 @@ fn time(seconds: f64) -> String {
 fn turns_between(before: f32, now: f32) -> f64 {
     use std::f32::consts::{PI, TAU};
     ((now - before + PI).rem_euclid(TAU) - PI) as f64 / TAU as f64
+}
+
+impl Mobile {
+    fn sampler(&mut self, ui: &mut Ui) {
+        let count = crate::dsp::PACKS.len();
+        let pack = self.pack % count;
+        let (name, desc, pads) = crate::dsp::PACKS[pack];
+        ui.horizontal(|ui| {
+            if ui.add_sized([TARGET, TARGET], touch_button("‹", false, pal().hot)).clicked() {
+                self.pack = (pack + count - 1) % count;
+            }
+            let center_w = (ui.available_width() - TARGET * 2.0 - 80.0).max(80.0);
+            ui.allocate_ui_with_layout(vec2(center_w, TARGET), egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                ui.label(RichText::new(name).color(pal().ink).size(15.0).strong());
+            });
+            if ui.add_sized([TARGET, TARGET], touch_button("›", false, pal().hot)).clicked() {
+                self.pack = (pack + 1) % count;
+            }
+            if ui.add_sized([72.0, TARGET], touch_button("Parar", false, pal().hot)).clicked() {
+                self.sh.send(Cmd::StopPads);
+            }
+        });
+        ui.label(RichText::new(desc).color(pal().dim).size(11.5));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Volumen").color(pal().dim).size(12.5));
+            let mut v = self.padvol;
+            if ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false)).changed() {
+                self.padvol = v;
+                self.sh.send(Cmd::PadVol(v));
+            }
+            ui.label(RichText::new(format!("{:.0}%", self.padvol * 100.0)).color(pal().ink).size(12.0));
+        });
+        ui.add_space(8.0);
+        let gap = 8.0;
+        let col_w = ((ui.available_width() - gap) / 2.0).max(80.0);
+        let pad_h = 56.0;
+        egui::ScrollArea::vertical().id_salt("sampler-tactil").show(ui, |ui| {
+            for row in 0..4 {
+                ui.horizontal(|ui| {
+                    for col in 0..2 {
+                        let i = row * 2 + col;
+                        if let Some(label) = pads.get(i)
+                            && ui.add_sized([col_w, pad_h], touch_button(label, false, pal().hot)
+                                .sense(Sense::click_and_drag())).is_pointer_button_down_on()
+                            && ui.input(|input| input.pointer.any_pressed()) {
+                            // Suena al tocar, no al levantar el dedo.
+                            self.sh.send(Cmd::Pad(pack * 8 + i));
+                        }
+                    }
+                });
+                ui.add_space(gap);
+            }
+        });
+    }
 }
 
 #[cfg(all(test, not(target_os = "android")))]

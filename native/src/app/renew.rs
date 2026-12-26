@@ -4,14 +4,16 @@ use std::{io::{BufRead, BufReader, Read, Write}, net::{TcpListener, TcpStream}, 
 #[derive(Default)]
 struct Mail { close: AtomicBool, show: AtomicBool, busy: AtomicU8, fresh: Mutex<Option<Vec<String>>> }
 pub struct Renew { mail: Arc<Mail>, note: Option<PathBuf>, ask: bool, sent: Option<Instant> }
-fn launcher() -> Option<PathBuf> { std::env::var_os("HZ404_LAUNCHER").map(PathBuf::from).filter(|p| p.is_file()) }
+fn place() -> PathBuf { std::env::var_os("HZ404_LAUNCHER_DATA").map(PathBuf::from).unwrap_or_else(|| dirs::data_local_dir().unwrap_or_default().join("404hz-launcher")) }
+/// El launcher que la abrió o, si se abrió desde su propio icono, el que la instaló.
+fn launcher() -> Option<PathBuf> { std::env::var_os("HZ404_LAUNCHER").map(PathBuf::from).or_else(|| std::fs::read_to_string(place().join("lanzador.txt")).ok().map(|s| s.trim().into())).filter(|p| p.is_file()) }
 fn answer(s: TcpStream, token: &str, m: &Mail, ctx: &egui::Context) -> std::io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(2)))?; let mut l = String::new(); BufReader::new((&s).take(200)).read_line(&mut l)?; let Some((t, what)) = l.trim().split_once(' ') else { return Ok(()) }; if t != token { return Ok(()); }
     let r = match what { "estado" => ["quieta", "sonando", "grabando"][m.busy.load(Relaxed) as usize % 3], "cerrar" => { m.close.store(true, Relaxed); "ok" } "mostrar" => { m.show.store(true, Relaxed); "ok" } _ => "?" }; ctx.request_repaint(); (&s).write_all(format!("{r}\n").as_bytes())
 }
 impl Renew {
     pub fn new(ctx: &egui::Context) -> Self {
-        let mail = Arc::new(Mail::default()); let root = std::env::var_os("HZ404_LAUNCHER_DATA").map(PathBuf::from).unwrap_or_else(|| dirs::data_local_dir().unwrap_or_default().join("404hz-launcher"));
+        let mail = Arc::new(Mail::default()); let root = place();
         // Solo este equipo puede hablarle, y solo quien pueda leer la nota con la clave.
         let note = (|| { let l = TcpListener::bind(("127.0.0.1", 0)).ok()?; let port = l.local_addr().ok()?.port(); let mut k = [0u8; 16]; getrandom::fill(&mut k).ok()?; let token: String = k.iter().map(|b| format!("{b:02x}")).collect(); std::fs::create_dir_all(&root).ok()?; let f = root.join("abierta.json"); let _ = std::fs::remove_file(&f); let mut o = std::fs::OpenOptions::new(); o.write(true).create_new(true); #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); } o.open(&f).ok()?.write_all(serde_json::json!({ "port": port, "token": token, "pid": std::process::id() }).to_string().as_bytes()).ok()?;
             let (m, c) = (mail.clone(), ctx.clone()); std::thread::spawn(move || for s in l.incoming().flatten() { let _ = answer(s, &token, &m, &c); }); Some(f) })();

@@ -7,11 +7,12 @@ use std::{collections::{HashMap, HashSet}, sync::{Arc, mpsc::{Receiver, Sender, 
 pub type Map = HashMap<String, String>;
 fn key(s: u8, n: u8) -> String { format!("{s:02X}:{n:02X}") }
 fn unkey(k: &str) -> (u8, u8) { (u8::from_str_radix(&k[..2], 16).unwrap_or(0), u8::from_str_radix(&k[3..], 16).unwrap_or(0)) }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Own { pub map: Map, pub inv: Vec<String>, pub enc: HashMap<String, i32>, pub ticks: Option<f64> }
+pub struct Own { pub map: Map, pub inv: Vec<String>, pub enc: HashMap<String, i32>, pub ticks: Option<f64>, /// Botones Vinyl y Mode, y Loops o Efectos en cada plato, tal como se dejaron.
+    pub vinyl: bool, pub mode: bool, pub fx: [bool; 2] }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Ev { Set(String, f32), Down(String), Up(String), Browse(i32), Touch(usize, bool), Load(usize), Jog(usize, f64, bool), Vinyl(usize, f64, bool), Act(usize, String, i32), Learned(String), Starts, Status(String), Saved }
+pub enum Ev { Set(String, f32), Down(String), Up(String), Browse(i32), Touch(usize, bool), Load(usize), Jog(usize, f64, bool), Vinyl(usize, f64, bool), Act(usize, String, i32), Learned(String), Starts, Status(String), Saved, Here(String), Gone(String) }
 #[derive(Default)]
 struct Dev { name: String, map: Map, inv: HashSet<String>, enc: Option<i32>, uenc: HashMap<String, i32>, ticks: f64, studio: bool, hi: HashMap<String, u8>, lsb: HashSet<String>, auto: HashMap<String, Vec<u8>>, taken: HashMap<String, (f32, f32)>, lit: HashMap<String, u8>, vinyl: bool, mode: bool, fx: [bool; 2] }
 /// Aprendizaje: `id` es el control de pantalla que espera un mando.
@@ -63,6 +64,7 @@ impl Dev {
     fn refresh(&mut self, own: Option<&Own>) {
         self.map.clear(); self.inv.clear(); self.uenc.clear(); self.enc = None; self.ticks = 300.0;
         if let Some(p) = profile(&self.name) { self.map = p.map; self.enc = p.enc; self.ticks = p.ticks; self.studio = p.studio; self.inv = p.inv.iter().map(|s| s.to_string()).collect(); }
+        (self.vinyl, self.mode, self.fx) = own.map_or_else(Default::default, |o| (o.vinyl, o.mode, o.fx));
         if let Some(o) = own { self.map.extend(o.map.clone()); self.inv.extend(o.inv.iter().cloned()); self.uenc = o.enc.clone(); if let Some(t) = o.ticks { self.ticks = t; } }
     }
     fn encoding(&mut self, k: &str, v: u8) -> i32 { if let Some(e) = self.uenc.get(k).copied().or(self.enc) { return e; } let l = self.auto.entry(k.into()).or_default(); if l.len() < 12 { l.push(v); } guess(l) }
@@ -82,7 +84,7 @@ impl Dev {
         };
         if let Some((who, what)) = id.split_once(':') {
             let x = if cc { rel(self.encoding(&k, v), v).signum() } else { down as i32 };
-            if who == "*" { match what { "vinyl" if down => { self.vinyl = !self.vinyl; ev.push(Ev::Status(if self.vinyl { "Vinyl activado: el jog hace scratch" } else { "Vinyl desactivado" }.into())); } "mode" if down => { self.mode = !self.mode; ev.push(Ev::Status(format!("Los mandos Pitch ahora {}", if self.mode { "cambian el tempo" } else { "recorren la biblioteca" }))); } "up" if down => ev.push(Ev::Browse(-1)), "down" if down => ev.push(Ev::Browse(1)), "tab" if down => ev.push(Ev::Act(0, "tab".into(), 1)), _ => {} } return; }
+            if who == "*" { match what { "vinyl" if down => { self.vinyl = !self.vinyl; ev.push(Ev::Status(if self.vinyl { "Vinyl activado: el jog hace scratch" } else { "Vinyl desactivado: el jog empuja un poquito la canción" }.into())); } "mode" if down => { self.mode = !self.mode; ev.push(Ev::Status(format!("Los mandos Pitch ahora {}", if self.mode { "cambian el tempo" } else { "recorren la biblioteca" }))); } "up" if down => ev.push(Ev::Browse(-1)), "down" if down => ev.push(Ev::Browse(1)), "tab" if down => ev.push(Ev::Act(0, "tab".into(), 1)), _ => {} } return; }
             let Some(d) = deck(who) else { return }; match what { "loops" | "effects" => if down { self.fx[d] = what == "effects"; }, "knob" if !self.fx[d] && !self.mode => if x != 0 { ev.push(Ev::Browse(x)); }, "b1" | "b2" | "b3" | "b4" => if down { ev.push(Ev::Act(d, format!("{}{what}", if self.fx[d] { "fx-" } else { "loop-" }), 1)); }, "knob" => ev.push(Ev::Act(d, if self.fx[d] { "fx-knob" } else { "tempo-knob" }.into(), x)), _ => ev.push(Ev::Act(d, what.into(), x)) } return;
         }
         if id == "browse" { let e = self.uenc.get(&k).copied().unwrap_or(if self.enc.is_some() { 2 } else { self.encoding(&k, v) }); let r = rel(e, v); if r != 0 { ev.push(Ev::Browse(r.signum())); } return; }
@@ -107,23 +109,26 @@ impl Midi {
     fn refresh(&mut self) { for d in &mut self.devs { d.refresh(self.saved.get(&d.name)); } }
     fn scan(&mut self, ev: &mut Vec<Ev>) -> Result<(), String> {
         let new = || MidiInput::new("404 Hz").map_err(|e| e.to_string()); let probe = new()?; let ports: Vec<_> = probe.ports().into_iter().filter_map(|p| Some((p.id(), probe.port_name(&p).ok()?))).filter(|(_, n)| { let n = n.to_lowercase(); !n.contains("through") && !n.contains("404 hz") && !n.contains("pipewire") }).collect();
-        for i in (0..self.links.len()).rev() { if !ports.iter().any(|p| p.0 == self.links[i].port) { self.links.remove(i); ev.push(Ev::Status(format!("{} desconectado", self.devs.remove(i).name))); } }
+        for i in (0..self.links.len()).rev() { if !ports.iter().any(|p| p.0 == self.links[i].port) { self.links.remove(i); let n = self.devs.remove(i).name; ev.push(Ev::Status(format!("{n} desconectado"))); ev.push(Ev::Gone(n)); } }
         for (id, full) in ports { if self.links.iter().any(|l| l.port == id) { continue; }
             // ALSA añade «cliente:puerto 20:0» al nombre: se queda lo estable.
             let name = full.split(':').next().unwrap_or(&full).trim().to_string(); let inp = new()?; let Some(port) = inp.find_port_by_id(&id) else { continue }; let (tx, wake, me) = (self.tx.clone(), self.wake.clone(), id.clone());
             let c = match inp.connect(&port, "404 Hz", move |_, m, _| { let _ = tx.send((me.clone(), m.to_vec())); wake(); }, ()) { Ok(c) => c, Err(e) => { ev.push(Ev::Status(format!("{name}: {e}"))); continue; } };
             let out = MidiOutput::new("404 Hz").ok().and_then(|o| { let p = o.ports().into_iter().find(|p| o.port_name(p).is_ok_and(|n| n == full || n.split(':').next().map(str::trim) == Some(&name)))?; o.connect(&p, "404 Hz luces").ok() });
             let known = profile(&name).is_some() || self.saved.get(&name).is_some_and(|o| o.map.len() > 8); ev.push(Ev::Status(if known { format!("{name} conectado, perfil listo") } else { format!("{name} conectado. Abre Configuración › Controlador y usa el asistente") }));
-            let d = Dev::new(name.clone(), self.saved.get(&name)); if d.studio { ev.push(Ev::Starts); } self.devs.push(d); self.links.push(Link { port: id, _in: c, out });
+            let d = Dev::new(name.clone(), self.saved.get(&name)); if d.studio { ev.push(Ev::Starts); } ev.push(Ev::Here(name)); self.devs.push(d); self.links.push(Link { port: id, _in: c, out });
         } Ok(())
     }
     pub fn tick(&mut self, get: &dyn Fn(&str) -> Option<f32>, on: &dyn Fn(&str) -> bool, ms: u128) -> Vec<Ev> {
-        let mut ev = vec![]; if self.scanned.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) { self.error = self.scan(&mut ev).err(); self.scanned = Some(Instant::now()); }
+        let mut ev = vec![]; if self.scanned.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) { self.error = self.scan(&mut ev).err(); self.scanned = Some(Instant::now()); }
         while let Ok((port, m)) = self.rx.try_recv() { if let Some(i) = self.links.iter().position(|l| l.port == port) { self.handle(i, &m, get, &mut ev); } }
         if self.lit.elapsed() > Duration::from_millis(60) { self.lit = Instant::now(); for (d, l) in self.devs.iter_mut().zip(&mut self.links) { let Some(out) = &mut l.out else { continue }; for (k, v) in d.lights(on, ms) { if d.lit.get(&k) != Some(&v) { let (s, n) = unkey(&k); let _ = out.send(&[s, n, v]); d.lit.insert(k, v); } } } } ev
     }
     fn handle(&mut self, i: usize, m: &[u8], get: &dyn Fn(&str) -> Option<f32>, ev: &mut Vec<Ev>) {
-        let Some(&s) = m.first() else { return }; if ![0x80, 0x90, 0xb0, 0xe0].contains(&(s & 0xf0)) { return; } if self.learn.is_some() { self.teach(i, m, ev); } else { self.devs[i].message(m, get, ev); }
+        let Some(&s) = m.first() else { return }; if ![0x80, 0x90, 0xb0, 0xe0].contains(&(s & 0xf0)) { return; } if self.learn.is_some() { self.teach(i, m, ev); } else {
+            let d = &mut self.devs[i]; let was = (d.vinyl, d.mode, d.fx); d.message(m, get, ev);
+            if was != (d.vinyl, d.mode, d.fx) { let o = self.saved.entry(d.name.clone()).or_default(); (o.vinyl, o.mode, o.fx) = (d.vinyl, d.mode, d.fx); ev.push(Ev::Saved); }
+        }
     }
     fn teach(&mut self, i: usize, m: &[u8], ev: &mut Vec<Ev>) {
         let (s, n, v) = (m[0], if m[0] & 0xf0 == 0xe0 { 0 } else { m.get(1).copied().unwrap_or(0) }, m.get(2).copied().unwrap_or(0)); let (cc, bend) = (s & 0xf0 == 0xb0, s & 0xf0 == 0xe0); let k = key(if cc || bend { s } else { 0x90 | (s & 15) }, n); let down = if cc || bend { v > 63 } else { s & 0xf0 == 0x90 && v > 0 };
@@ -142,6 +147,7 @@ impl Midi {
     }
     pub fn turned(&self) -> bool { self.learn.as_ref().is_some_and(|l| l.seen.values().any(|x| x.len() > 5)) }
     pub fn invert(&mut self, id: &str) { for d in &self.devs { let o = self.saved.entry(d.name.clone()).or_default(); if o.inv.iter().any(|x| x == id) { o.inv.retain(|x| x != id) } else { o.inv.push(id.into()) } } self.refresh(); }
+    pub fn restore(&mut self, saved: HashMap<String, Own>) { self.saved = saved; self.refresh(); }
     pub fn reset(&mut self, name: &str) { self.saved.remove(name); self.refresh(); }
     pub fn install(&mut self, name: &str, o: Own) -> usize { let n = o.map.len(); let u = self.saved.entry(name.into()).or_default(); u.map.extend(o.map); u.enc.extend(o.enc); for i in o.inv { if !u.inv.contains(&i) { u.inv.push(i); } } if o.ticks.is_some() { u.ticks = o.ticks; } self.refresh(); n }
 }
@@ -189,6 +195,10 @@ mod tests {
         let mut m = rig("CMD Studio 2a"); assert_eq!(play(&mut m, &[[0xb3, 0x05, 65]], 0.5), [Ev::Browse(1)]); play(&mut m, &[[0x93, 0x23, 127]], 0.5); assert_eq!(play(&mut m, &[[0xb3, 0x05, 63]], 0.5), [Ev::Act(0, "tempo-knob".into(), -1)]);
         assert_eq!(play(&mut m, &[[0x93, 0x3a, 127]], 0.5), [Ev::Act(1, "loop-b1".into(), 1)]); play(&mut m, &[[0x93, 0x39, 127]], 0.5); assert_eq!(play(&mut m, &[[0x93, 0x3a, 127]], 0.5), [Ev::Act(1, "fx-b1".into(), 1)]); assert_eq!(play(&mut m, &[[0xb3, 0x33, 65]], 0.5), [Ev::Vinyl(1, 1.0 / 128.0, false)]);
         let l = m.devs[0].lights(&|i| i == "A.play", 0); assert_eq!((l["93:02"], l["93:32"]), (1, 2));
+    }
+    #[test] fn studio_2a_remembers_its_buttons() {
+        let mut m = rig("CMD Studio 2a"); assert!(play(&mut m, &[[0x93, 0x22, 127]], 0.5).contains(&Ev::Saved)); play(&mut m, &[[0x93, 0x39, 127]], 0.5); let own = m.saved.clone(); let mut n = rig("CMD Studio 2a"); n.restore(own); assert!(n.devs[0].vinyl && n.devs[0].fx == [false, true]);
+        assert_eq!(play(&mut n, &[[0xb3, 0x33, 65]], 0.5), [Ev::Vinyl(1, 1.0 / 128.0, true)]);
     }
     #[test] fn learns_an_unknown_device() {
         let mut m = rig("Mesa rara"); m.pick("A.play", true); assert!(play(&mut m, &[[0x91, 5, 127]], 0.5).contains(&Ev::Learned("A.play".into()))); m.pick("xfader", true); assert!(play(&mut m, &[[0xb0, 7, 10], [0xb0, 7, 12], [0xb0, 7, 30], [0xb0, 7, 60]], 0.5).contains(&Ev::Learned("xfader".into())));

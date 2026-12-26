@@ -24,16 +24,18 @@ impl App {
     fn hand(&mut self, d: usize, on: bool) { if self.decks[d].scratching != on { self.decks[d].scratching = on; self.send(Cmd::Scratch(d, on)); } }
     pub fn jog_touch(&mut self, d: usize, on: bool) { if self.decks[d].track.is_some() { self.x.jog_end[d] = None; self.x.touched[d] = on; self.hand(d, on); } }
     /// turn = fracción de vuelta. Tocando: scratch. Sin tocar: empuja si suena, busca si está en pausa.
-    pub fn jog_turn(&mut self, d: usize, turn: f64, edge: bool) { if self.decks[d].track.is_none() { return; } if self.x.touched[d] && !edge { self.send(Cmd::Drag(d, turn * 1.8 * self.sr)); } else if self.playing(d) { self.send(Cmd::Bend(d, (turn * 0.9).clamp(-0.12, 0.12))); } else if !self.x.touched[d] { self.hand(d, true); self.send(Cmd::Drag(d, turn * 1.8 * self.sr)); self.x.jog_end[d] = Some(Instant::now() + Duration::from_millis(150)); } }
+    pub fn jog_turn(&mut self, d: usize, turn: f64, edge: bool) { if self.decks[d].track.is_none() { return; } if self.x.touched[d] && !edge { self.send(Cmd::Drag(d, turn * 1.8 * self.sr)); } else if self.playing(d) { self.push_song(d, turn); } else if !self.x.touched[d] { self.hand(d, true); self.send(Cmd::Drag(d, turn * 1.8 * self.sr)); self.x.jog_end[d] = Some(Instant::now() + Duration::from_millis(150)); } }
+    /// Con la canción sonando y sin scratch, una vuelta entera la mueve 0,14 s: para cuadrar el ritmo sin que se note.
+    fn push_song(&mut self, d: usize, turn: f64) { self.send(Cmd::Nudge(d, turn * 0.14 * self.sr)); }
     pub fn midi_tick(&mut self) {
         let Some(mut m) = self.x.midi.take() else { return }; let ev = m.tick(&|i| self.ctl(i), &|i| self.lit(i), self.sh.epoch.elapsed().as_millis());
         for d in 0..2 { if self.x.jog_end[d].is_some_and(|t| t < Instant::now()) { self.x.jog_end[d] = None; self.hand(d, false); } }
         for e in ev { match e {
             Ev::Set(i, v) => self.set_ctl(&i, v), Ev::Down(i) => self.press(&i, true), Ev::Up(i) => self.press(&i, false), Ev::Browse(k) => self.step(k as isize), Ev::Load(d) => self.load_sel(d), Ev::Status(s) => self.status = s, Ev::Saved => { self.store.midi = m.saved.clone(); self.touch(); }
             Ev::Learned(_) => { self.store.midi = m.saved.clone(); if let Some(w) = self.x.wiz { self.x.wiz = Some(w + 1); } }
-            Ev::Touch(d, on) => self.jog_touch(d, on),
+            Ev::Touch(d, on) => self.jog_touch(d, on), Ev::Here(n) => self.card_here(n), Ev::Gone(n) => self.card_gone(&n),
             Ev::Jog(d, turn, edge) => self.jog_turn(d, turn, edge),
-            Ev::Vinyl(d, turn, vinyl) => { let on = self.playing(d); if self.decks[d].track.is_some() && (!on || vinyl || self.decks[d].vol == 0.0) { self.hand(d, true); self.send(Cmd::Drag(d, turn * 1.8 * self.sr * if on { 2.0 } else { 1.0 })); self.x.jog_end[d] = Some(Instant::now() + Duration::from_millis(60)); } }
+            Ev::Vinyl(d, turn, vinyl) => { let on = self.playing(d); if on && !vinyl && self.decks[d].vol > 0.0 { self.push_song(d, turn); } else if self.decks[d].track.is_some() && (!on || vinyl || self.decks[d].vol == 0.0) { self.hand(d, true); self.send(Cmd::Drag(d, turn * 1.8 * self.sr * if on { 2.0 } else { 1.0 })); self.x.jog_end[d] = Some(Instant::now() + Duration::from_millis(60)); } }
             Ev::Act(d, what, v) => self.act(d, &what, v), Ev::Starts => if self.store.start_reset && !self.playing(0) && !self.playing(1) { for n in ["A", "B"] { self.set_ctl(&format!("{n}.vol"), 0.0); self.set_ctl(&format!("{n}.filter"), 0.5); for k in ["pfl", "fx"] { let i = format!("{n}.{k}"); if self.lit(&i) { self.press(&i, true); } } } self.set_ctl("cuemix", 0.0); self.set_ctl("cuevol", 0.6); }
         } } self.x.midi = Some(m);
     }

@@ -10,6 +10,8 @@ thread_local! { static PAL: std::cell::Cell<Pal> = const { std::cell::Cell::new(
 pub fn pal() -> Pal { PAL.get() }
 pub const THEMES: [(&str, &str, [u32; 5]); 4] = [("Grafito", "Grafito con acentos coral y menta", [0x171619, 0x222125, 0x111013, 0xff9577, 0x8bd8bd]), ("Puerto", "Azul marino, boya amarilla y rojo casco", [0x16232f, 0x20313f, 0x0e1822, 0xf2c14e, 0xf0716b]), ("Monte", "Verde hondo con lila y musgo", [0x1c2621, 0x28352e, 0x121a16, 0xc5a3f2, 0xb5d66b]), ("Barro", "Tierra cocida, cielo y arena", [0x2c201c, 0x3a2c26, 0x1d1411, 0x8cc6ee, 0xf0b37a])];
 fn lum(c: Color32) -> f32 { [(c.r(), 0.2126), (c.g(), 0.7152), (c.b(), 0.0722)].iter().map(|(v, k)| (*v as f32 / 255.0).powf(2.2) * k).sum() }
+/// Aclara un color lo justo para que se vea sobre el fondo.
+pub fn readable(mut c: Color32) -> Color32 { while lum(c) < 0.12 { c = mix(c, Color32::WHITE, 0.08); } c }
 /// `own`: plato A, plato B, realce y fondo. Los fondos se oscurecen y los realces se aclaran lo justo para que se lea.
 pub fn set_look(ctx: &egui::Context, theme: usize, own: &[Option<[u8; 3]>; 4]) {
     let t = THEMES[theme % 4].2.map(hex); let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]); let light = |c| { let mut c = rgb(c); while lum(c) < 0.2 { c = mix(c, Color32::WHITE, 0.08); } c }; let dark = |c| { let mut c = rgb(c); while lum(c) > 0.06 { c = mix(c, Color32::BLACK, 0.08); } c };

@@ -15,5 +15,5 @@ fi
 
 cargo ndk -t arm64-v8a -t x86_64 --platform 26 \
     -o "$here/app/src/main/jniLibs" build --locked --release --lib
-gradle -p "$here" :app:assembleDebug
-printf '%s\n' "$here/app/build/outputs/apk/debug/app-debug.apk"
+gradle -p "$here" :app:assembleRelease
+printf '%s\n' "$here/app/build/outputs/apk/release/app-release.apk"

@@ -10,11 +10,15 @@ android {
         applicationId 'app.hz404.mobile'
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName '0.1.2-mobile'
+        versionCode 10001
+        versionName '1.0.1-mobile'
         ndk {
             abiFilters 'arm64-v8a', 'x86_64'
         }
+    }
+    buildTypes {
+        // Misma firma que las anteriores: si cambia, los teléfonos no aceptan la actualización.
+        release { signingConfig signingConfigs.debug }
     }
 }
 

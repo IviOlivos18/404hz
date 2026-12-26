@@ -4,9 +4,45 @@ use serde_json::{Value, json};
 use std::{collections::HashSet, io::{BufRead, BufReader, Read, Write}, net::{Ipv4Addr, TcpListener, TcpStream}, sync::{Mutex, atomic::{AtomicBool, AtomicUsize}, mpsc::{Receiver, Sender, SyncSender, sync_channel}}};
 const PAGE: &str = include_str!("../../assets/mando.html");
 const LIMIT: u64 = 16384;
+/// Puertos del mando: el primero libre. Son fijos para que el permiso del cortafuegos valga siempre.
+const PORTS: std::ops::RangeInclusive<u16> = 8787..=8789;
+/// Redes de casa. Internet no entra aquí, y el permiso sirve en cualquier wifi.
+const HOMES: [&str; 3] = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"];
+/// Se guarda al dar el permiso: en Ubuntu y Debian las reglas de ufw no se pueden leer sin ser administrador.
+fn allowed_file() -> PathBuf { Store::file().with_file_name("telefono-permitido") }
+/// ¿ufw (Linux) está activo y sin el permiso del mando?
+fn ufw_walled(dir: &Path, marked: bool) -> bool {
+    if !std::fs::read_to_string(dir.join("ufw.conf")).unwrap_or_default().lines().any(|l| l.trim().eq_ignore_ascii_case("enabled=yes")) { return false; }
+    match std::fs::read_to_string(dir.join("user.rules")) { Ok(r) => !HOMES.iter().all(|h| r.lines().any(|l| l.starts_with("### tuple ### allow tcp 8787:8789 0.0.0.0/0 any ") && l.contains(h))), Err(_) => !marked }
+}
+/// ¿El cortafuegos impide que entre el teléfono? El de Mac viene apagado y, si se enciende, pregunta él mismo.
+fn walled() -> bool {
+    if cfg!(windows) { !quiet("netsh").args(["advfirewall", "firewall", "show", "rule", "name=404 Hz telefono"]).output().is_ok_and(|o| o.status.success()) }
+    else if cfg!(target_os = "linux") { ufw_walled(&std::env::var_os("HZ404_UFW").map_or_else(|| "/etc/ufw".into(), PathBuf::from), allowed_file().exists()) } else { false }
+}
+fn quiet(name: &str) -> std::process::Command {
+    #[allow(unused_mut)] let mut c = std::process::Command::new(name); #[cfg(windows)] std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); c
+}
+/// Lo que se ejecuta como administrador en Windows. Quita también los bloqueos que deja pulsar «Cancelar» en su aviso.
+fn windows_script(me: &str) -> String {
+    format!("$ErrorActionPreference='Stop'; Get-NetFirewallApplicationFilter -Program '{}' -ErrorAction SilentlyContinue | Get-NetFirewallRule | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' }} | Remove-NetFirewallRule; Get-NetFirewallRule -DisplayName '404 Hz telefono' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '404 Hz telefono' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8787-8789 -RemoteAddress {} -Profile Any | Out-Null", me.replace('\'', "''"), HOMES.join(","))
+}
+/// Pide permiso con la ventana del sistema y lo deja puesto para siempre.
+fn unwall() -> Result<(), String> {
+    let mut c = if cfg!(windows) {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?; let mut c = quiet("powershell"); c.env("HZ404_PERMISO", windows_script(&me.to_string_lossy()));
+        c.args(["-NoProfile", "-Command", "$e=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($env:HZ404_PERMISO)); try { $p=Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand',$e; exit $p.ExitCode } catch { exit 126 }"]); c
+    } else {
+        let script = HOMES.iter().map(|h| format!("ufw allow proto tcp from {h} to any port 8787:8789 comment '404 Hz'")).collect::<Vec<_>>().join(" && "); let mut c = quiet("pkexec"); c.args(["/bin/sh", "-c", &script]); c
+    };
+    let o = c.stdin(std::process::Stdio::null()).output().map_err(|_| "Este sistema no puede pedir el permiso desde 404 Hz.".to_string())?;
+    match o.status.code() { Some(0) => { let _ = std::fs::write(allowed_file(), ""); Ok(()) } Some(126) => Err("No se dio el permiso. Puedes intentarlo de nuevo.".into()), Some(127) => Err("No se pudo pedir la contraseña o no era correcta.".into()), _ => Err("El cortafuegos no aceptó el cambio.".into()) }
+}
+#[derive(Default)]
+struct Wall { on: bool, busy: bool, why: String }
 enum Msg { Cmd(Vec<Value>), Hello, Gone }
 struct Hub { token: String, stop: AtomicBool, conns: AtomicUsize, last: Mutex<HashMap<&'static str, String>>, clients: Mutex<Vec<SyncSender<String>>> }
-pub struct Phone { hub: Arc<Hub>, port: u16, rx: Receiver<Msg>, pub url: String, qr: Option<(usize, Vec<bool>)>, checked: Instant, sent: Instant, lib: (Option<(u64, usize)>, Instant), held: HashSet<String>, touched: [bool; 2], pub n: usize }
+pub struct Phone { wall: Arc<Mutex<Wall>>, hub: Arc<Hub>, port: u16, rx: Receiver<Msg>, pub url: String, qr: Option<(usize, Vec<bool>)>, checked: Instant, sent: Instant, lib: (Option<(u64, usize)>, Instant), held: HashSet<String>, touched: [bool; 2], pub n: usize }
 
 fn lan() -> Vec<Ipv4Addr> {
     let home = |i: &Ipv4Addr| !(i.octets()[0] == 192 && i.octets()[1] == 168 || i.octets()[0] == 10);
@@ -44,16 +80,16 @@ fn serve(hub: &Hub, mut s: TcpStream, tx: &Sender<Msg>, wake: &(dyn Fn() + Send 
 impl Phone {
     pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         let mut k = [0u8; 12]; getrandom::fill(&mut k).map_err(|e| e.to_string())?; let token: String = k.iter().map(|b| format!("{b:02x}")).collect();
-        let l = TcpListener::bind(("0.0.0.0", 8787)).or_else(|_| TcpListener::bind(("0.0.0.0", 0))).map_err(|e| e.to_string())?; let port = l.local_addr().map_err(|e| e.to_string())?.port();
+        let l = PORTS.map(|p| TcpListener::bind(("0.0.0.0", p))).find(|l| l.is_ok()).unwrap_or_else(|| TcpListener::bind(("0.0.0.0", 0))).map_err(|e| e.to_string())?; let port = l.local_addr().map_err(|e| e.to_string())?.port();
         let hub = Arc::new(Hub { token, stop: AtomicBool::new(false), conns: AtomicUsize::new(0), last: Default::default(), clients: Default::default() }); let (tx, rx) = std::sync::mpsc::channel(); let (h, wake) = (hub.clone(), Arc::new(wake));
         std::thread::spawn(move || for s in l.incoming() {
             if h.stop.load(Relaxed) { break; } let Ok(s) = s else { std::thread::sleep(Duration::from_millis(50)); continue }; if h.conns.load(Relaxed) >= 48 { continue; }
             h.conns.fetch_add(1, Relaxed); let (h, tx, wake) = (h.clone(), tx.clone(), wake.clone()); std::thread::spawn(move || { serve(&h, s, &tx, &*wake); h.conns.fetch_sub(1, Relaxed); });
         });
-        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); Ok(p)
+        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { wall: Default::default(), hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); if cfg!(windows) { let w = p.wall.clone(); std::thread::spawn(move || { let on = walled(); w.lock().unwrap().on = on; }); } Ok(p)
     }
     /// Dirección y código QR; se rehacen si cambia la red.
-    fn address(&mut self) { self.checked = Instant::now(); let url = lan().first().map(|i| format!("http://{i}:{}/?k={}", self.port, self.hub.token)).unwrap_or_default(); if url != self.url { self.qr = qrcode::QrCode::new(&url).ok().filter(|_| !url.is_empty()).map(|q| (q.width(), q.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect())); self.url = url; } }
+    fn address(&mut self) { self.checked = Instant::now(); if cfg!(target_os = "linux") { self.wall.lock().unwrap().on = walled(); } let url = lan().first().map(|i| format!("http://{i}:{}/?k={}", self.port, self.hub.token)).unwrap_or_default(); if url != self.url { self.qr = qrcode::QrCode::new(&url).ok().filter(|_| !url.is_empty()).map(|q| (q.width(), q.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect())); self.url = url; } }
     fn push(&self, t: &'static str, d: String) { let m = event(t, &d); if t != "msg" { self.hub.last.lock().unwrap().insert(t, d); } self.hub.clients.lock().unwrap().retain(|c| c.try_send(m.clone()).is_ok()); }
 }
 impl Drop for Phone { fn drop(&mut self) { self.hub.stop.store(true, Relaxed); self.hub.clients.lock().unwrap().clear(); let _ = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_millis(300)); } }
@@ -93,9 +129,28 @@ impl App {
         let (url, n) = (p.url.clone(), p.n); let mut off = false; ui.horizontal_top(|ui| {
             if let Some((w, m)) = &p.qr { let (q, _) = ui.allocate_exact_size(vec2(250.0, 250.0), Sense::hover()); ui.painter().rect_filled(q, 6.0, Color32::WHITE); let k = (250.0 / (*w as f32 + 8.0)).floor(); let o = q.center() - egui::Vec2::splat(k * *w as f32 / 2.0); for (i, _) in m.iter().enumerate().filter(|x| *x.1) { ui.painter().rect_filled(r(o.x + (i % w) as f32 * k, o.y + (i / w) as f32 * k, k, k), 0.0, Color32::BLACK); } }
             ui.add_space(10.0); ui.vertical(|ui| {
+                let mut w = p.wall.lock().unwrap(); if w.on && n == 0 {
+                    ui.colored_label(pal().hot, if cfg!(windows) { "Windows puede bloquear la entrada del teléfono." } else { "El cortafuegos de este equipo no deja entrar al teléfono." }); ui.add_space(4.0);
+                    if ui.add_enabled(!w.busy, egui::Button::new(egui::RichText::new(if w.busy { "Esperando tu permiso…" } else { "Permitir teléfono" }).strong()).min_size(vec2(210.0, 34.0))).clicked() {
+                        w.busy = true; w.why.clear(); let (a, c) = (p.wall.clone(), ui.ctx().clone()); std::thread::spawn(move || { let r = unwall(); let on = walled(); let mut w = a.lock().unwrap(); w.busy = false; match r { Ok(()) => w.on = on, Err(e) => w.why = e } drop(w); c.request_repaint(); });
+                    }
+                    if w.why.is_empty() { ui.weak("Se hace una sola vez y vale para cualquier wifi. Internet sigue sin poder entrar."); } else { ui.colored_label(pal().hot, &w.why); } ui.add_space(10.0);
+                } let blocked = w.on; drop(w);
                 if url.is_empty() { ui.colored_label(pal().hot, "Este equipo no está conectado a ninguna red. Conéctalo y el código aparecerá aquí."); } else { ui.label("1. Conecta el teléfono al mismo wifi que este equipo."); ui.label("2. Abre la cámara y apunta al código."); ui.add_space(8.0); if ui.button("Copiar enlace").clicked() { ui.ctx().copy_text(url.clone()); self.status = "Enlace copiado".into(); } }
                 ui.add_space(8.0); ui.colored_label(if n > 0 { pal().col[1] } else { pal().hot }, match n { 0 => "Esperando al teléfono…".into(), 1 => "1 teléfono conectado".into(), n => format!("{n} teléfonos conectados") }); ui.add_space(8.0); off = ui.button("Desactivar").clicked(); ui.add_space(8.0);
-                ui.weak("Quien tenga el código puede manejar tu música. Al desactivar deja de servir, y la próxima vez será otro."); if !url.is_empty() && n == 0 { ui.weak(format!("Si el teléfono no abre la página, permite el puerto {} en el cortafuegos.", self.x.phone.as_ref().map_or(0, |p| p.port))); }
+                ui.weak("Quien tenga el código puede manejar tu música. Al desactivar deja de servir, y la próxima vez será otro."); if !url.is_empty() && n == 0 && !blocked { ui.weak(format!("Si el teléfono no abre la página, permite el puerto {} en el cortafuegos.", self.x.phone.as_ref().map_or(0, |p| p.port))); }
             }); }); if off { self.phone_off(); }
+    }
+}
+
+#[cfg(test)]
+mod wall_tests {
+    use super::*;
+    #[test]
+    fn reconoce_el_permiso() {
+        let d = std::env::temp_dir().join(format!("404hz-ufw-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let put = |f: &str, t: &str| std::fs::write(d.join(f), t).unwrap();
+        assert!(!ufw_walled(&d, false)); put("ufw.conf", "ENABLED=no\n"); assert!(!ufw_walled(&d, false)); put("ufw.conf", "# x\nENABLED=yes\n"); assert!(ufw_walled(&d, false));
+        let all: String = HOMES.iter().map(|h| format!("### tuple ### allow tcp 8787:8789 0.0.0.0/0 any {h} in comment=343034\n")).collect(); assert!(!ufw_walled(&d, true)); put("user.rules", &all); assert!(!ufw_walled(&d, false));
+        put("user.rules", all.lines().next().unwrap()); assert!(ufw_walled(&d, false)); std::fs::remove_dir_all(d).unwrap(); assert!(windows_script("C:\\O'Brien\\a.exe").contains("'C:\\O''Brien\\a.exe'"));
     }
 }
