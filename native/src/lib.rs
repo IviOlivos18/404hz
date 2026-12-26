@@ -1,9 +1,14 @@
-//! 404 Hz de escritorio.
+//! Entradas de escritorio y Android para el mismo motor de audio.
+#[cfg(not(target_os = "android"))]
 mod app;
+#[cfg(target_os = "android")]
+mod android;
 mod dsp;
 mod library;
+#[cfg(not(target_os = "android"))]
 mod midi;
 mod mixer;
+mod mobile;
 mod output;
 mod widgets;
 mod youtube;
@@ -35,19 +40,58 @@ fn configure_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn run_desktop() -> eframe::Result {
-    let id = "404hz-nativa";
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("404 Hz")
-        .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([760.0, 480.0])
-        .with_maximized(true);
+    let preview = std::env::args().any(|arg| arg == "--mobile");
+    let (id, viewport) = if preview {
+        (
+            "404hz-movil-preview",
+            egui::ViewportBuilder::default()
+                .with_title("404 Hz móvil")
+                .with_inner_size([410.0, 800.0])
+                .with_min_inner_size([300.0, 380.0]),
+        )
+    } else {
+        (
+            "404hz-nativa",
+            egui::ViewportBuilder::default()
+                .with_title("404 Hz")
+                .with_inner_size([1280.0, 800.0])
+                .with_min_inner_size([760.0, 480.0])
+                .with_maximized(true),
+        )
+    };
     let options = eframe::NativeOptions {
         viewport: viewport.with_app_id(id),
         ..Default::default()
     };
     eframe::run_native(id, options, Box::new(move |cc| {
         configure_fonts(&cc.egui_ctx);
-        Ok(Box::new(app::App::new(cc.egui_ctx.clone())))
+        if preview {
+            let root = dirs::data_dir().unwrap_or_default().join(id);
+            Ok(Box::new(mobile::Mobile::new(&cc.egui_ctx, root)))
+        } else {
+            Ok(Box::new(app::App::new(cc.egui_ctx.clone())))
+        }
     }))
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+fn android_main(activity: winit::platform::android::activity::AndroidApp) {
+    let Some(root) = activity.internal_data_path() else {
+        eprintln!("404 Hz: no se pudo abrir el almacenamiento privado");
+        return;
+    };
+    let options = eframe::NativeOptions {
+        android_app: Some(activity.clone()),
+        ..Default::default()
+    };
+    let result = eframe::run_native("404 Hz", options, Box::new(move |cc| {
+        configure_fonts(&cc.egui_ctx);
+        Ok(Box::new(mobile::Mobile::new(&cc.egui_ctx, root, android::Android(activity.clone()))))
+    }));
+    if let Err(error) = result {
+        eprintln!("404 Hz: {error}");
+    }
 }
