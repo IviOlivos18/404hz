@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::{Read, Write}, path::{Path, PathBuf}, time::Duration};
 
 /// Lista firmada de proyectos. Para añadir uno basta con cambiar este archivo en GitHub: el lanzador no se toca.
-const CATALOG: &str = "https://raw.githubusercontent.com/IviOlivos18/404hz/main/launcher/catalogo.json";
+/// Primero en el repositorio propio de helloscript, cuando exista; si no, en el de 404 Hz. La firma es la misma.
+const CATALOGS: [&str; 2] = ["https://raw.githubusercontent.com/IviOlivos18/helloscript/main/catalogo.json", "https://raw.githubusercontent.com/IviOlivos18/404hz/main/launcher/catalogo.json"];
 /// El primer proyecto. De él sale también la versión nueva del propio lanzador.
 pub const MAIN: &str = "404hz";
 /// Mitad pública de la clave de publicación. La secreta nunca sale del equipo de quien publica.
@@ -58,21 +59,23 @@ pub fn open(bytes: &[u8], sig: &str, key: &str) -> Result<Manifest, String> {
 }
 
 fn home() -> PathBuf { std::env::var_os("HZ404_LAUNCHER_DATA").map(PathBuf::from).unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(|| ".".into()).join("404hz-launcher")) }
+/// La carpeta de helloscript: la lista y los demás proyectos. La de 404 Hz es aparte porque la app ya la usa.
+fn own() -> PathBuf { std::env::var_os("HZ404_LAUNCHER_DATA").map(PathBuf::from).unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(|| ".".into()).join("helloscript")) }
 fn over() -> Option<String> { std::env::var("HZ404_UPDATES").ok() }
 fn quick() -> ureq::Agent { ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(12))).timeout_connect(Some(Duration::from_secs(6))).build().into() }
 fn read(a: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> { let mut r = a.get(url).call().map_err(|e| match e { ureq::Error::StatusCode(404) => "Todavía no hay ninguna versión publicada.".to_string(), _ => "No hay conexión con el servidor de actualizaciones.".to_string() })?; let mut v = vec![]; r.body_mut().as_reader().take(1 << 20).read_to_end(&mut v).map_err(|_| "La conexión se cortó.".to_string())?; Ok(v) }
 /// La última lista que se vio, para que esté también sin internet.
-pub fn known() -> Catalog { fs::read(home().join("catalogo.json")).ok().and_then(|b| open_catalog(&b, KEY).ok()).unwrap_or_else(|| Catalog { serial: 0, apps: vec![App::main()] }) }
+pub fn known() -> Catalog { fs::read(own().join("catalogo.json")).ok().and_then(|b| open_catalog(&b, KEY).ok()).unwrap_or_else(|| Catalog { serial: 0, apps: vec![App::main()] }) }
 /// La lista de ahora mismo. Una más vieja que la conocida se ignora.
 pub fn catalog() -> Result<Catalog, String> {
-    let b = read(&quick(), &over().map_or(CATALOG.into(), |o| format!("{o}/catalogo.json")))?; let c = open_catalog(&b, KEY)?; let old = known(); if c.serial < old.serial { return Ok(old); }
-    let t = home().join("catalogo.tmp"); let _ = fs::create_dir_all(home()).and_then(|_| fs::write(&t, &b)).and_then(|_| fs::rename(&t, home().join("catalogo.json"))); Ok(c)
+    let a = quick(); let b = match over() { Some(o) => read(&a, &format!("{o}/catalogo.json"))?, None => CATALOGS.iter().map(|u| read(&a, u)).find(|r| r.is_ok()).unwrap_or(Err("No hay conexión con el servidor de actualizaciones.".into()))? }; let c = open_catalog(&b, KEY)?; let old = known(); if c.serial < old.serial { return Ok(old); }
+    let t = own().join("catalogo.tmp"); let _ = fs::create_dir_all(own()).and_then(|_| fs::write(&t, &b)).and_then(|_| fs::rename(&t, own().join("catalogo.json"))); Ok(c)
 }
 
 /// Un proyecto en este equipo. 404 Hz conserva su carpeta de siempre; los demás van en `apps/`.
 pub struct Place { pub root: PathBuf, pub app: App, over: Option<String> }
 impl Place {
-    pub fn new(app: App) -> Self { let main = app.id == MAIN; Self { root: if main { home() } else { home().join("apps").join(&app.id) }, over: over().map(|o| if main { o } else { format!("{o}/{}", app.id) }), app } }
+    pub fn new(app: App) -> Self { let main = app.id == MAIN; Self { root: if main { home() } else { own().join("apps").join(&app.id) }, over: over().map(|o| if main { o } else { format!("{o}/{}", app.id) }), app } }
     fn latest(&self) -> String { self.over.clone().unwrap_or_else(|| format!("{}/releases/latest/download", self.app.repo)) }
     /// Los archivos se piden a su versión exacta, por si sale otra a mitad de la descarga.
     fn fixed(&self, v: &str) -> String { self.over.clone().unwrap_or_else(|| format!("{}/releases/download/v{v}", self.app.repo)) }

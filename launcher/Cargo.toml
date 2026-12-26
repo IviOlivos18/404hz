@@ -1,8 +1,8 @@
 [package]
 name = "hz404-launcher"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
-description = "Launcher de Ivi Olivos: instala, actualiza y abre sus proyectos"
+description = "helloscript: instala, actualiza y abre los proyectos de Ivi Olivos"
 default-run = "hz404-launcher"
 
 [dependencies]

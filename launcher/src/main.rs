@@ -1,4 +1,5 @@
-//! Launcher de Ivi Olivos: muestra sus proyectos, los instala, los actualiza y los abre.
+//! helloscript: muestra los proyectos de Ivi Olivos, los instala, los actualiza y los abre.
+//! Con el nombre 404Hz-Launcher solo se ocupa de 404 Hz: es el que ponen sus instaladores.
 //! `--abrir ID` va directo a uno; sin nada, enseña la lista.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -40,9 +41,9 @@ fn work(app: App, ctx: egui::Context, s: Arc<Mutex<Shared>>, leave: Arc<AtomicBo
 #[cfg(target_os = "linux")]
 mod menu {
     use std::{fs, path::PathBuf};
-    fn file() -> Option<PathBuf> { Some(dirs::data_dir()?.join("applications/ivi-olivos-launcher.desktop")) }
+    fn file() -> Option<PathBuf> { Some(dirs::data_dir()?.join("applications/helloscript.desktop")) }
     pub fn missing() -> bool { file().is_some_and(|f| !f.exists()) }
-    pub fn add() -> std::io::Result<()> { let f = file().ok_or(std::io::ErrorKind::NotFound)?; let icon = dirs::data_dir().unwrap().join("icons/ivi-olivos-launcher.png"); for d in [&f, &icon] { fs::create_dir_all(d.parent().unwrap())?; } fs::write(&icon, include_bytes!("../icono.png"))?; let me = std::env::current_exe()?.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""); fs::write(f, format!("[Desktop Entry]\nType=Application\nName=Ivi Olivos Launcher\nComment=404 Hz y el resto de sus proyectos\nExec=\"{me}\"\nIcon={}\nCategories=Utility;\nTerminal=false\n", icon.display())) }
+    pub fn add() -> std::io::Result<()> { let f = file().ok_or(std::io::ErrorKind::NotFound)?; let icon = dirs::data_dir().unwrap().join("icons/helloscript.png"); for d in [&f, &icon] { fs::create_dir_all(d.parent().unwrap())?; } fs::write(&icon, include_bytes!("../icono.png"))?; let me = std::env::current_exe()?.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""); fs::write(f, format!("[Desktop Entry]\nType=Application\nName=helloscript\nComment=404 Hz y el resto de los proyectos de Ivi Olivos\nExec=\"{me}\"\nIcon={}\nCategories=Utility;\nTerminal=false\n", icon.display())) }
 }
 #[cfg(not(target_os = "linux"))]
 mod menu { pub fn missing() -> bool { false } pub fn add() -> std::io::Result<()> { Ok(()) } }
@@ -55,7 +56,7 @@ fn color(a: &App) -> Color32 { let c = unhex(&a.color).filter(|c| c.len() == 3).
 impl Launcher {
     fn go(&mut self, ctx: &egui::Context, look: bool) { work(self.app.clone(), ctx.clone(), self.s.clone(), self.leave.clone(), self.busy.clone(), look, self.agreed); }
     fn list(&mut self, ui: &mut Ui) {
-        let q = ui.max_rect(); let p = ui.painter().clone(); let rows = self.s.lock().unwrap().rows.clone(); let t = p.text(pos2(q.left() + 26.0, q.top() + 34.0), Align2::LEFT_CENTER, "Ivi Olivos", bold(22.0), INK); p.text(pos2(t.right() + 14.0, q.top() + 36.0), Align2::LEFT_CENTER, match rows.len() { 1 => "1 proyecto".into(), n => format!("{n} proyectos") }, font(12.0), DIM);
+        let q = ui.max_rect(); let p = ui.painter().clone(); let rows = self.s.lock().unwrap().rows.clone(); let t = p.text(pos2(q.left() + 26.0, q.top() + 34.0), Align2::LEFT_CENTER, "helloscript", bold(22.0), INK); p.text(pos2(t.right() + 14.0, q.top() + 36.0), Align2::LEFT_CENTER, match rows.len() { 1 => "1 proyecto".into(), n => format!("{n} proyectos") }, font(12.0), DIM);
         let area = Rect::from_min_max(pos2(q.left() + 18.0, q.top() + 62.0), pos2(q.right() - 18.0, q.bottom() - 34.0)); let mut pick = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0; for w in &rows {
@@ -97,19 +98,21 @@ impl eframe::App for Launcher {
 impl Launcher {
     /// Abajo a la derecha: volver a la lista, o añadir el launcher al menú de apps.
     fn foot(&mut self, ui: &mut Ui, step: &Step) {
-        let q = ui.max_rect(); let foot = q.bottom() - 16.0; let p = ui.painter().clone(); if *step == Step::Home { p.text(pos2(q.left() + 26.0, foot), Align2::LEFT_CENTER, concat!("Launcher ", env!("CARGO_PKG_VERSION")), font(11.0), DIM); }
-        if matches!(step, Step::Failed { .. }) { let r = Rect::from_min_max(pos2(q.right() - 170.0, foot - 11.0), pos2(q.right() - 14.0, foot + 11.0)); let x = ui.interact(r, ui.scope_id().with("lista"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand); p.text(r.right_center(), Align2::RIGHT_CENTER, "Ver los proyectos", font(11.0), if x.hovered() { INK } else { DIM }); if x.clicked() { let c = ui.ctx().clone(); self.home(&c); } }
+        let q = ui.max_rect(); let foot = q.bottom() - 16.0; let p = ui.painter().clone(); if *step == Step::Home { p.text(pos2(q.left() + 26.0, foot), Align2::LEFT_CENTER, concat!("Versión ", env!("CARGO_PKG_VERSION")), font(11.0), DIM); }
+        if matches!(step, Step::Failed { .. }) && !only() { let r = Rect::from_min_max(pos2(q.right() - 170.0, foot - 11.0), pos2(q.right() - 14.0, foot + 11.0)); let x = ui.interact(r, ui.scope_id().with("lista"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand); p.text(r.right_center(), Align2::RIGHT_CENTER, "Ver los proyectos", font(11.0), if x.hovered() { INK } else { DIM }); if x.clicked() { let c = ui.ctx().clone(); self.home(&c); } }
         if self.menu && *step == Step::Home { let r = Rect::from_min_max(pos2(q.right() - 200.0, foot - 11.0), pos2(q.right() - 14.0, foot + 11.0)); let x = ui.interact(r, ui.scope_id().with("menu"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand); p.text(r.right_center(), Align2::RIGHT_CENTER, "Añadir al menú de apps", font(11.0), if x.hovered() { INK } else { DIM }); if x.clicked() { if let Err(e) = menu::add() { eprintln!("menú: {e}"); } self.menu = menu::missing(); } }
     }
 }
+/// Se llama 404hz o 404Hz-Launcher: viene de «Solo 404 Hz».
+fn only() -> bool { std::env::current_exe().is_ok_and(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("404hz"))) }
 /// El proyecto que viene en la orden: `--abrir ID`, o 404 Hz si la propia 404 Hz pide actualizarse.
-fn asked() -> Option<App> { let a: Vec<String> = std::env::args().collect(); match a.iter().position(|x| x == "--abrir").and_then(|i| a.get(i + 1)) { Some(id) => known().apps.into_iter().find(|x| x.id == *id), /* En Mac, el icono de 404 Hz no puede llevar órdenes: se reconoce por su nombre. */ None => (a.iter().any(|x| x == "--actualizar" || x == "--hay") || std::env::current_exe().is_ok_and(|p| p.iter().any(|x| x == "404 Hz.app"))).then(App::main) } }
+fn asked() -> Option<App> { let a: Vec<String> = std::env::args().collect(); match a.iter().position(|x| x == "--abrir").and_then(|i| a.get(i + 1)) { Some(id) => known().apps.into_iter().find(|x| x.id == *id), None => (only() || a.iter().any(|x| x == "--actualizar" || x == "--hay")).then(App::main) } }
 fn main() -> eframe::Result {
     // La app pregunta con --hay si salió algo nuevo, y con --actualizar llega ya con el permiso de la persona.
     if std::env::args().any(|a| a == "--hay") { let p = Place::new(asked().unwrap_or_else(App::main)); if let Ok(m) = p.check() && let Ok(Some(_)) = p.pending(&m) { println!("{}", m.version); for n in m.notes.iter().take(4) { println!("{}", n.replace('\n', " ")); } } return Ok(()); }
     let app = asked(); let agreed = std::env::args().any(|a| a == "--actualizar");
     let size = [520.0, 340.0]; let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icono.png")).unwrap_or_default();
-    let v = egui::ViewportBuilder::default().with_title("Ivi Olivos Launcher").with_app_id("404hz-launcher").with_inner_size(size).with_min_inner_size(size).with_max_inner_size(size).with_resizable(false).with_icon(icon);
+    let v = egui::ViewportBuilder::default().with_title(if only() { "404 Hz Launcher" } else { "helloscript" }).with_app_id(if only() { "404hz-launcher" } else { "helloscript" }).with_inner_size(size).with_min_inner_size(size).with_max_inner_size(size).with_resizable(false).with_icon(icon);
     eframe::run_native("404hz-launcher", eframe::NativeOptions { viewport: v, centered: true, ..Default::default() }, Box::new(move |cc| {
         cc.egui_ctx.set_theme(egui::Theme::Dark); let mut f = egui::FontDefinitions::default(); for (n, b) in [("normal", &include_bytes!("../../native/assets/JetBrainsMono-Regular.ttf")[..]), ("negrita", &include_bytes!("../../native/assets/JetBrainsMono-Bold.ttf")[..])] { f.font_data.insert(n.into(), Arc::new(egui::FontData::from_static(b))); } f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "normal".into()); f.families.insert(FontFamily::Name("negrita".into()), vec!["negrita".into(), "normal".into()]); cc.egui_ctx.set_fonts(f);
         let mut l = Launcher { s: Arc::new(Mutex::new(Shared { rows: vec![], step: if app.is_some() { Step::Look } else { Step::Home }, new: None, now: None, can_back: false })), leave: Default::default(), busy: Default::default(), agreed, menu: menu::missing(), direct: app.is_some(), app: app.clone().unwrap_or_else(App::main) }; if app.is_some() { l.go(&cc.egui_ctx, true); } else { look(cc.egui_ctx.clone(), l.s.clone()); } Ok(Box::new(l))

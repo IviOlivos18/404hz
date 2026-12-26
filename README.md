@@ -15,16 +15,16 @@ Elige una de las dos descargas:
 | Ubuntu 22.04, Debian 12 o más nuevos | `404Hz-Instalador-Linux.deb` |
 | Otros Linux | `404Hz-Launcher-linux-x86_64` (dale permiso de ejecución) |
 
-## Launcher
+## helloscript
 
-**[Descargar el launcher](https://github.com/IviOlivos18/404hz/releases/tag/launcher-v1.1.0)**. Reúne todos los proyectos de Ivi Olivos: los instala, los actualiza y los abre. Hoy está 404 Hz; los próximos aparecerán ahí solos.
+**[Descargar helloscript](https://github.com/IviOlivos18/404hz/releases/tag/helloscript-v1.2.0)**. Es una app aparte que reúne todos los proyectos de Ivi Olivos: los instala, los actualiza y los abre. Hoy está 404 Hz; los próximos aparecerán ahí solos.
 
 | Sistema | Archivo |
 |---|---|
-| Windows 10 o más nuevo (64 bits) | `Launcher-Instalador-Windows.exe` |
-| macOS 11 o más nuevo | `Launcher-Instalador-Mac.dmg` |
-| Ubuntu 22.04, Debian 12 o más nuevos | `Launcher-Instalador-Linux.deb` |
-| Otros Linux | `Launcher-linux-x86_64` (dale permiso de ejecución) |
+| Windows 10 o más nuevo (64 bits) | `helloscript-Instalador-Windows.exe` |
+| macOS 11 o más nuevo | `helloscript-Instalador-Mac.dmg` |
+| Ubuntu 22.04, Debian 12 o más nuevos | `helloscript-Instalador-Linux.deb` |
+| Otros Linux | `helloscript-linux-x86_64` (dale permiso de ejecución) |
 
 ## Antes de instalar
 
@@ -36,4 +36,4 @@ Los instaladores no llevan certificado de pago, así que Windows y macOS muestra
 
 - `native/`: la app
 - `core/`: motor que abre y analiza las pistas
-- `launcher/`: launcher, actualizaciones firmadas e instaladores. [Cómo añadir un proyecto](launcher/PROYECTOS.md)
+- `launcher/`: helloscript, actualizaciones firmadas e instaladores. [Cómo añadir un proyecto](launcher/PROYECTOS.md)

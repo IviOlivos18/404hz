@@ -1,6 +1,6 @@
-# Añadir un proyecto al launcher
+# Añadir un proyecto a helloscript
 
-El launcher lee `catalogo.json` de la rama `main`. Quien ya lo tenga verá el proyecto nuevo sin descargar nada más.
+helloscript lee `catalogo.json` de la rama `main`. Quien ya lo tenga verá el proyecto nuevo sin descargar nada más.
 
 1. Añade el proyecto a `proyectos.json`: `id` en minúsculas, `name`, `about`, `repo` de GitHub y `color` de 6 cifras.
 2. Firma la lista con `publicar catalogo proyectos.json catalogo.json` y sube el cambio a `main`.
@@ -8,4 +8,4 @@ El launcher lee `catalogo.json` de la rama `main`. Quien ya lo tenga verá el pr
 4. Firma la versión con `publicar proyecto ID CARPETA 1.0.0 "Qué cambió"`.
 5. En el repositorio del proyecto, crea la versión `v1.0.0` como «latest» y sube todo lo de la carpeta, con `version.json` y `version.json.sig`.
 
-El proyecto recibe `LAUNCHER_APP` (su id) y `LAUNCHER_DIR` (su carpeta en el launcher; no guardes ahí datos de la persona).
+El proyecto recibe `LAUNCHER_APP` (su id) y `LAUNCHER_DIR` (su carpeta en helloscript; no guardes ahí datos de la persona).

@@ -14,7 +14,6 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\404Hz-Launcher.exe"
-!define MUI_FINISHPAGE_RUN_PARAMETERS "--abrir 404hz"
 !define MUI_FINISHPAGE_RUN_TEXT "Abrir 404 Hz"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -27,8 +26,8 @@ Section
   File "/oname=404Hz-Launcher.exe" "${LANZADOR}"
   File "/oname=404hz.ico" "${ICONO}"
   WriteUninstaller "$INSTDIR\Desinstalar.exe"
-  CreateShortcut "$SMPROGRAMS\404 Hz.lnk" "$INSTDIR\404Hz-Launcher.exe" "--abrir 404hz" "$INSTDIR\404hz.ico"
-  CreateShortcut "$DESKTOP\404 Hz.lnk" "$INSTDIR\404Hz-Launcher.exe" "--abrir 404hz" "$INSTDIR\404hz.ico"
+  CreateShortcut "$SMPROGRAMS\404 Hz.lnk" "$INSTDIR\404Hz-Launcher.exe" "" "$INSTDIR\404hz.ico"
+  CreateShortcut "$DESKTOP\404 Hz.lnk" "$INSTDIR\404Hz-Launcher.exe" "" "$INSTDIR\404hz.ico"
   WriteRegStr HKCU "Software\404Hz" "Carpeta" "$INSTDIR"
   WriteRegStr HKCU "${QUITAR}" "DisplayName" "404 Hz"
   WriteRegStr HKCU "${QUITAR}" "DisplayVersion" "${VERSION}"
@@ -48,7 +47,6 @@ Section "Uninstall"
   Delete "$LOCALAPPDATA\404hz-launcher\404Hz-*.exe"
   Delete "$LOCALAPPDATA\404hz-launcher\instalada.json"
   Delete "$LOCALAPPDATA\404hz-launcher\abierta.json"
-  Delete "$LOCALAPPDATA\404hz-launcher\catalogo.json"
   RMDir "$LOCALAPPDATA\404hz-launcher"
   Delete "$SMPROGRAMS\404 Hz.lnk"
   Delete "$DESKTOP\404 Hz.lnk"
