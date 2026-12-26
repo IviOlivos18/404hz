@@ -6,14 +6,20 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -32,15 +38,20 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class LauncherActivity extends Activity {
-    private static final int CORAL = 0xffff9576;
-    private static final int INK = 0xfff5f0e8;
-    private static final int BACKGROUND = 0xff171719;
+    private int coral;
+    private int ink;
+    private int dim;
+    private int well;
+    private int line;
+    private int bg;
     private static final String APK_TYPE = "application/vnd.android.package-archive";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Button open;
     private Button install;
     private TextView status;
+    private TextView emptySearch;
+    private LinearLayout card;
     private ProgressBar progress;
     private File downloaded;
     private String downloadedVersion;
@@ -50,58 +61,170 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(BACKGROUND);
-        getWindow().setNavigationBarColor(BACKGROUND);
+        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+        bg = dark ? 0xff171719 : 0xfff6f4ef;
+        well = dark ? 0xff0f0f11 : 0xffffffff;
+        line = dark ? 0xff3c3c41 : 0xffd4d0c8;
+        ink = dark ? 0xfff5f0e8 : 0xff18181b;
+        dim = dark ? 0xffa4a09c : 0xff6e6a64;
+        coral = dark ? 0xffff9576 : 0xffe86f4c;
+
+        getWindow().setStatusBarColor(bg);
+        getWindow().setNavigationBarColor(bg);
         ScrollView screen = new ScrollView(this);
-        screen.setBackgroundColor(BACKGROUND);
+        screen.setBackgroundColor(bg);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(36), dp(24), dp(24));
+        content.setPadding(dp(22), dp(32), dp(22), dp(24));
         screen.addView(content, new ScrollView.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // Header: helloscript + Android badge
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        content.addView(header);
+
+        TextView brand = new TextView(this);
+        brand.setText("helloscript");
+        brand.setTextSize(24);
+        brand.setTextColor(ink);
+        brand.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        header.addView(brand);
+
+        TextView badge = new TextView(this);
+        badge.setText("Android");
+        badge.setTextSize(12);
+        badge.setTextColor(dim);
+        badge.setTypeface(Typeface.MONOSPACE);
+        badge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        badge.setBackground(box(well, line, 12));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.leftMargin = dp(12);
+        header.addView(badge, badgeLp);
+
+        // Search bar on the first screen
+        EditText search = new EditText(this);
+        search.setHint("Buscar aplicación…");
+        search.setHintTextColor(dim);
+        search.setTextColor(ink);
+        search.setTextSize(14);
+        search.setTypeface(Typeface.MONOSPACE);
+        search.setSingleLine(true);
+        search.setPadding(dp(14), dp(12), dp(14), dp(12));
+        search.setBackground(box(well, line, 12));
+        add(content, search, 16);
+
+        emptySearch = new TextView(this);
+        emptySearch.setText("No se encontraron aplicaciones.");
+        emptySearch.setTextColor(dim);
+        emptySearch.setTextSize(13);
+        emptySearch.setTypeface(Typeface.MONOSPACE);
+        emptySearch.setGravity(Gravity.CENTER);
+        emptySearch.setVisibility(View.GONE);
+        add(content, emptySearch, 24);
+
+        // App Card
+        card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        card.setBackground(box(well, line, 14));
+        add(content, card, 22);
+
+        LinearLayout cardTop = new LinearLayout(this);
+        cardTop.setOrientation(LinearLayout.HORIZONTAL);
+        cardTop.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(cardTop);
+
+        TextView iconBadge = new TextView(this);
+        iconBadge.setText("404");
+        iconBadge.setTextSize(18);
+        iconBadge.setTextColor(0xff0f0f11);
+        iconBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        iconBadge.setGravity(Gravity.CENTER);
+        iconBadge.setBackground(box(coral, coral, 12));
+        cardTop.addView(iconBadge, new LinearLayout.LayoutParams(dp(56), dp(56)));
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams titleColLp = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleColLp.leftMargin = dp(14);
+        cardTop.addView(titleCol, titleColLp);
+
         TextView title = new TextView(this);
         title.setText("404 Hz");
-        title.setTextSize(42);
-        title.setTextColor(CORAL);
+        title.setTextSize(20);
+        title.setTextColor(ink);
         title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        content.addView(title);
+        titleCol.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Launcher para Android");
-        subtitle.setTextSize(17);
-        subtitle.setTextColor(INK);
-        add(content, subtitle, 4);
+        subtitle.setText("Tu cabina de DJ");
+        subtitle.setTextSize(13);
+        subtitle.setTextColor(dim);
+        subtitle.setTypeface(Typeface.MONOSPACE);
+        titleCol.addView(subtitle);
 
         open = new Button(this);
         open.setText("Abrir 404 Hz");
+        open.setAllCaps(false);
+        open.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        open.setTextColor(ink);
+        open.setBackground(box(bg, line, 10));
         open.setOnClickListener(view -> {
             Intent app = getPackageManager().getLaunchIntentForPackage(AndroidRelease.APP_PACKAGE);
             if (app != null) startActivity(app);
         });
-        add(content, open, 28);
+        add(card, open, 18);
 
         install = new Button(this);
-        install.setBackgroundTintList(ColorStateList.valueOf(CORAL));
-        install.setTextColor(Color.BLACK);
+        install.setAllCaps(false);
+        install.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        install.setBackground(box(coral, coral, 10));
+        install.setTextColor(0xff0f0f11);
         install.setOnClickListener(view -> {
             if (downloaded == null) fetch();
             else requestInstall();
         });
-        add(content, install, 8);
+        add(card, install, 10);
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
-        progress.setProgressTintList(ColorStateList.valueOf(CORAL));
+        progress.setProgressTintList(ColorStateList.valueOf(coral));
         progress.setVisibility(View.GONE);
-        add(content, progress, 16);
+        add(card, progress, 16);
 
         status = new TextView(this);
-        status.setTextColor(INK);
+        status.setTextColor(dim);
+        status.setTextSize(13);
+        status.setTypeface(Typeface.MONOSPACE);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        add(content, status, 10);
+        add(card, status, 12);
+
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String q = s.toString().trim().toLowerCase();
+                boolean match = q.isEmpty() || "404 hz".contains(q) || "tu cabina de dj".contains(q);
+                card.setVisibility(match ? View.VISIBLE : View.GONE);
+                emptySearch.setVisibility(match ? View.GONE : View.VISIBLE);
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+
         setContentView(screen);
         updateButtons();
+    }
+
+    private GradientDrawable box(int fill, int stroke, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setStroke(dp(1), stroke);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
     }
 
     private void add(LinearLayout content, View view, int margin) {
