@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#241f2b"><title>404 Hz · Mando</title>
+<style>
+:root{--bg:#241f2b;--panel:#2f2938;--well:#1a161f;--ink:#f1ebe4;--dim:#aa9fb5;--a:#ff8a5c;--b:#7cc9b5;--hot:#f0c95a;color-scheme:dark}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}html,body{height:100%;overflow:hidden;overscroll-behavior:none}
+body{background:var(--bg);color:var(--ink);font:16px/1.25 "Avenir Next Condensed","Roboto Condensed",system-ui,sans-serif;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+button,input{font:inherit;color:inherit;border:0;border-radius:10px;background:color-mix(in srgb,var(--panel) 86%,#fff);min-height:46px;touch-action:manipulation}button.on{background:var(--c,var(--hot));color:#1a161f}button:active{filter:brightness(1.25)}
+main{flex:1;min-height:0;padding:10px 12px;overflow:auto}section{height:100%;display:flex;flex-direction:column;gap:10px}[hidden]{display:none!important}
+.top{display:flex;gap:10px;align-items:baseline}.top div:first-child{flex:1;min-width:0}.t{font-weight:700;font-size:19px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.s{color:var(--dim);font-size:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.bpm{font-size:26px;font-weight:700;color:var(--c)}
+.bar{height:8px;background:var(--well);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--c);width:0}
+.mid{flex:1;min-height:150px;display:flex;gap:12px;justify-content:center}.jogw{flex:1;min-width:0;display:grid;place-items:center;container-type:size}.jog{width:min(100cqw,100cqh);aspect-ratio:1;border-radius:50%;background:var(--panel);border:10px solid var(--well);position:relative;touch-action:none}.jog.on{border-color:var(--c)}
+.jog::after{content:"";position:absolute;left:calc(50% - 3px);top:6%;width:6px;height:24%;border-radius:3px;background:var(--ink)}
+.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}.g3{display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:7px}.g3 button{min-height:62px;font-weight:700;font-size:18px}.g4 .set{background:var(--c);color:#1a161f}
+.f{position:relative;background:var(--well);border-radius:10px;touch-action:none;overflow:hidden;min-height:52px}.f i{position:absolute;background:color-mix(in srgb,var(--c,var(--dim)) 75%,transparent)}.f.v i{left:0;right:0;bottom:0;height:calc(var(--v)*100%)}.f.h i{top:0;bottom:0;left:0;width:calc(var(--v)*100%)}
+.f.x i{top:5px;bottom:5px;width:44px;left:calc(var(--v)*(100% - 44px));background:var(--ink);border-radius:8px}.f b{position:absolute;left:0;right:0;bottom:7px;text-align:center;font-size:13px;font-weight:500;pointer-events:none}.f.h b{top:0;bottom:0;display:grid;place-items:center}
+.mix{flex:1;min-height:0;display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.ch{display:grid;grid-template-rows:repeat(4,1fr) 2.6fr auto;gap:7px;min-height:0}
+#q{padding:0 14px;width:100%;user-select:text;-webkit-user-select:text}#list{flex:1;overflow:auto}.r{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--panel)}.r>div{flex:1;min-width:0}.r button{width:46px;font-weight:700}
+nav{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;padding:6px 8px;background:var(--well)}nav button{background:none;min-height:50px;font-size:15px}nav button.on{background:var(--panel);color:var(--ink);font-weight:700}#off{background:#e8505b;text-align:center;padding:6px}
+@media(orientation:landscape) and (max-height:520px){section.deck{display:grid;grid-template-columns:1fr 1.2fr;grid-template-rows:auto auto 1fr auto auto auto;column-gap:14px}.deck .top,.deck .bar{grid-column:1/-1}.deck .mid{grid-row:3/7;min-height:0}main{padding:6px 12px}.g3 button,button{min-height:38px}}
+</style></head><body>
+<div id="off" hidden>Sin conexión con 404 Hz. Reintentando…</div>
+<main></main>
+<nav><button data-p="A">Plato A</button><button data-p="M" class="on">Mezcla</button><button data-p="B">Plato B</button><button data-p="S">Sampler</button><button data-p="L">Música</button></nav>
+<script>
+const K = new URLSearchParams(location.search).get('k'), $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)], main = $('main');
+let S = null, lib = [], page = 'M', busy = false, held = new Set(); const sets = new Map(), queue = [], fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+// Un solo envío a la vez: mantiene el orden y agrupa los movimientos.
+async function flush() { if (busy) return; busy = true; try { while (queue.length || sets.size) { const l = [...queue.splice(0), ...[...sets].map(([id, v]) => ({ t: 'set', id, v }))]; sets.clear(); await fetch(`/cmd?k=${K}`, { method: 'POST', body: JSON.stringify(l), keepalive: true }); } } catch { /* EventSource avisa del corte */ } busy = false; }
+const send = (m) => { const l = queue.at(-1); if (m.t === 'jog' && l?.t === 'jog' && l.n === m.n) l.v += m.v; else queue.push(m); flush(); };
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function btn(id, text, cls) { const b = el('button', cls, text); b.dataset.b = id; b.onpointerdown = (e) => { b.setPointerCapture(e.pointerId); send({ t: 'down', id }); navigator.vibrate?.(8); }; b.onpointerup = b.onpointercancel = () => send({ t: 'up', id }); b.oncontextmenu = (e) => e.preventDefault(); return b; }
+function fad(id, text, k) { // relativo: tocar no provoca saltos
+  const f = el('div', `f ${k}`), i = el('i'), b = el('b', '', text); f.append(i, b); f.dataset.f = id; f.val = 0.5; const put = (v) => { f.val = Math.max(0, Math.min(1, v)); f.style.setProperty('--v', f.val); }; f.put = put; let last = 0, tap = 0;
+  f.onpointerdown = (e) => { f.setPointerCapture(e.pointerId); held.add(id); last = k === 'v' ? -e.clientY : e.clientX; const n = Date.now(); if (n - tap < 280 && !/vol$/.test(id)) { put(0.5); sets.set(id, 0.5); flush(); } tap = n; };
+  f.onpointermove = (e) => { if (!held.has(id)) return; const p = k === 'v' ? -e.clientY : e.clientX; put(f.val + (p - last) / (k === 'v' ? f.clientHeight : f.clientWidth)); last = p; sets.set(id, f.val); flush(); };
+  f.onpointerup = f.onpointercancel = () => setTimeout(() => held.delete(id), 250); return f;
+}
+const row = (cls, ...k) => { const r = el('div', cls); r.append(...k); return r; }, P = {};
+for (const n of ['A', 'B']) {
+  const s = P[n] = el('section', 'deck'); s.style.setProperty('--c', `var(--${n.toLowerCase()})`); const info = el('div'); info.append(el('div', 't', 'Sin pista'), el('div', 's', '')); const bar = el('div', 'bar'); bar.append(el('i'));
+  const jog = el('div', 'jog'); let a = 0, on = false; const ang = (e) => { const r = jog.getBoundingClientRect(); return Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2); };
+  jog.onpointerdown = (e) => { jog.setPointerCapture(e.pointerId); on = true; a = ang(e); jog.classList.add('on'); send({ t: 'touch', n, v: 1 }); };
+  jog.onpointermove = (e) => { if (!on) return; let d = ang(e) - a; a += d; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; send({ t: 'jog', n, v: d / 2 / Math.PI }); };
+  jog.onpointerup = jog.onpointercancel = () => { on = false; jog.classList.remove('on'); send({ t: 'touch', n, v: 0 }); };
+  const pit = fad(`${n}.pitch`, 'Tempo', 'v'); pit.style.width = '62px';
+  s.append(row('top', info, el('div', 'bpm', '–')), bar, row('mid', row('jogw', jog), pit), row('g4', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => btn(`${n}.hc${i}`, i))), row('g4', btn(`${n}.loop1`, 'Loop 1'), btn(`${n}.loop4`, 'Loop 4'), btn(`${n}.loop8`, 'Loop 8'), btn(`${n}.fx`, 'Efecto')), row('g3', btn(`${n}.cue`, 'Cue'), btn(`${n}.play`, 'Reproducir'), btn(`${n}.sync`, 'Sync')));
+}
+{ const s = P.M = el('section'), m = el('div', 'mix'); for (const n of ['A', 'B']) { const c = el('div', 'ch'); c.style.setProperty('--c', `var(--${n.toLowerCase()})`); c.append(...[['high', 'Agudos'], ['mid', 'Medios'], ['low', 'Graves'], ['filter', 'Filtro']].map(([k, t]) => fad(`${n}.${k}`, `${t} ${n}`, 'h')), fad(`${n}.vol`, `Volumen ${n}`, 'v'), row('g3', btn(`${n}.cue`, 'Cue'), btn(`${n}.play`, 'Play'), btn(`${n}.pfl`, 'Oír'))); $$('button', c).forEach((b) => { b.style.cssText = 'min-height:48px;font-size:15px;padding:0'; }); m.append(c); } s.append(m, fad('xfader', '', 'x')); }
+{ const s = P.S = el('section'), g = el('div'); g.style.cssText = 'flex:1;display:grid;grid-template-columns:1fr 1fr;gap:10px'; g.append(...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => btn(`pad${i}`, ''))); s.append(g, fad('sampvol', 'Nivel', 'h')); }
+{ const s = P.L = el('section'), q = el('input'); q.id = 'q'; q.type = 'search'; q.placeholder = 'Buscar en tu música'; q.oninput = list; const l = el('div'); l.id = 'list'; s.append(q, l); }
+main.append(...Object.values(P)); const show = (p) => { page = p; for (const k in P) P[k].hidden = k !== p; $$('nav button').forEach((b) => b.classList.toggle('on', b.dataset.p === p)); }; $$('nav button').forEach((b) => { b.onclick = () => show(b.dataset.p); }); show('M');
+function list() { const q = $('#q').value.trim().toLowerCase(); $('#list').replaceChildren(...lib.filter((t) => !q || `${t.title} ${t.artist} ${t.key}`.toLowerCase().includes(q)).slice(0, 300).map((t) => { const d = el('div'); d.append(el('div', 't', t.title), el('div', 's', [t.artist, t.bpm && t.bpm.toFixed(1), t.key].filter(Boolean).join(' · '))); d.firstChild.style.fontSize = '16px'; const go = (n) => { const b = el('button', '', n); b.style.color = `var(--${n.toLowerCase()})`; b.onclick = () => { send({ t: 'load', n, id: t.id }); show(n); }; return b; }; return row('r', d, go('A'), go('B')); })); }
+function paint() {
+  for (const n of ['A', 'B']) { const d = S.d[n], s = P[n]; document.body.style.setProperty(`--${n.toLowerCase()}`, S.col[n]); $('.t', s).textContent = d.title || 'Sin pista'; $('.s', s).textContent = d.dur ? `${d.artist ? d.artist + ' · ' : ''}−${fmt(d.dur - d.pos)}` : 'Cárgala desde Música'; $('.bpm', s).textContent = d.bpm ? d.bpm.toFixed(1) : '–'; $('.bar i', s).style.width = `${d.dur ? d.pos / d.dur * 100 : 0}%`; $('.jog', s).style.transform = `rotate(${d.pos / 1.8 * 360 % 360}deg)`; }
+  $$('[data-b]').forEach((b) => { const x = S.on.includes(b.dataset.b); b.classList.toggle(/hc\d/.test(b.dataset.b) ? 'set' : 'on', x); const p = b.dataset.b.match(/^pad(\d)$/); if (p) b.textContent = S.pads[p[1] - 1]; }); $$('[data-f]').forEach((f) => { if (!held.has(f.dataset.f) && S.v[f.dataset.f] != null) f.put(S.v[f.dataset.f]); });
+}
+const es = new EventSource(`/events?k=${K}`); es.addEventListener('state', (e) => { S = JSON.parse(e.data); paint(); }); es.addEventListener('lib', (e) => { lib = JSON.parse(e.data); list(); }); es.addEventListener('msg', (e) => { const m = JSON.parse(e.data); if (m) { $('#off').textContent = m; $('#off').hidden = false; setTimeout(() => { $('#off').hidden = true; }, 2500); } });
+es.onopen = () => { $('#off').hidden = true; }; es.onerror = () => { $('#off').textContent = 'Sin conexión con 404 Hz. Reintentando…'; $('#off').hidden = false; };
+let lock; const wake = () => navigator.wakeLock?.request('screen').then((l) => { lock = l; }).catch(() => {}); document.addEventListener('visibilitychange', () => !document.hidden && wake()); wake();
+</script></body></html>

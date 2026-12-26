@@ -18,6 +18,8 @@ pub struct Video {
     pub dur: u32,
     /// Publicado con licencia Creative Commons.
     pub free: bool,
+    /// Versión original, no una versión de otra persona.
+    pub orig: bool,
 }
 
 pub struct Link {
@@ -140,7 +142,7 @@ impl Youtube {
 }
 
 fn result_note(rows: &[Video]) -> &'static str {
-    if rows.is_empty() { "Sin resultados con licencia Creative Commons." } else if cfg!(target_os = "android") { "Toca A o B para cargar la canción en ese plato." } else { "Arrastra una canción a un plato." }
+    if rows.is_empty() { "Sin resultados." } else if cfg!(target_os = "android") { "Toca A o B para cargar la canción en ese plato." } else { "Arrastra una canción a un plato." }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -185,7 +187,7 @@ pub fn parse_rows(text: &str) -> Result<Vec<Video>, String> {
     struct Row { id: String, title: String, channel: String, dur: u32 }
     let rows: Vec<Row> = serde_json::from_str(text).map_err(|_| "YouTube devolvió resultados que no se pueden leer.".to_owned())?;
     Ok(rows.into_iter().filter(|r| valid_id(&r.id))
-        .map(|r| Video { id: r.id, title: r.title, channel: r.channel, dur: r.dur, free: true }).filter(is_song).collect())
+        .map(|r| Video { id: r.id, title: r.title, channel: r.channel, dur: r.dur, free: true, orig: false }).filter(is_song).collect())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -202,7 +204,7 @@ mod desktop {
 
     #[derive(Deserialize)]
     struct Item { id: String, title: Option<String>, channel: Option<String>, uploader: Option<String>, duration: Option<f64>, license: Option<String> }
-    impl Item { fn video(self, free: bool) -> Video { Video { free: free || self.license.is_some_and(|l| l.contains("Creative Commons")), title: self.title.map(|t| readable(&t)).filter(|t| !t.is_empty()).unwrap_or_else(|| self.id.clone()), id: self.id, channel: self.channel.or(self.uploader).map(|c| readable(&c)).unwrap_or_default(), dur: self.duration.unwrap_or(0.0) as u32 } } }
+    impl Item { fn video(self, free: bool) -> Video { Video { orig: false, free: free || self.license.is_some_and(|l| l.contains("Creative Commons")), title: self.title.map(|t| readable(&t)).filter(|t| !t.is_empty()).unwrap_or_else(|| self.id.clone()), id: self.id, channel: self.channel.or(self.uploader).map(|c| readable(&c)).unwrap_or_default(), dur: self.duration.unwrap_or(0.0) as u32 } } }
     #[derive(Deserialize)]
     struct Page { entries: Vec<Option<Item>> }
 
@@ -224,22 +226,18 @@ mod desktop {
         let page: Page = serde_json::from_slice(&out.stdout).map_err(|_| "YouTube devolvió resultados que no se pueden leer.".to_owned())?;
         Ok(page.entries.into_iter().flatten().filter(|v| valid_id(&v.id)).map(|v| v.video(free)).collect())
     }
-    /// Combina búsquedas orientadas a música y ordena primero videos musicales claros.
+    /// Busca a la vez las canciones originales y las de licencia libre; el panel enseña unas u otras.
+    /// Cualquiera de las dos se puede cargar: las originales también se bajan con yt-dlp.
     pub fn search_with_ytdlp(query: &str, _: &str) -> Result<Vec<Video>, String> {
-        let searches = [
-            format!("ytsearch15:{query} official music video"),
-            format!("ytsearch15:{query} official audio"),
-            format!("ytsearch15:{query} \"Provided to YouTube\""),
-            format!("ytsearch15:{query} lyrics"),
-            format!("ytsearch15:{query}"),
-        ];
-        // Creative Commons, de 4 a 20 minutos y de menos de 4: son las que se pueden poner en un plato sin más, y van delante.
-        let page = |sp: &str| { let mut url = Url::parse("https://www.youtube.com/results").expect("URL fija"); url.query_pairs_mut().append_pair("search_query", query).append_pair("sp", sp); url.to_string() }; let open = [page("EgQYAzAB"), page("EgQYATAB")];
-        let results: Vec<_> = std::thread::scope(|scope| { let jobs: Vec<_> = open.iter().map(|u| (u, true)).chain(searches.iter().map(|t| (t, false))).map(|(term, free)| scope.spawn(move || list(term, "15", free))).collect(); jobs.into_iter().map(|j| j.join()).collect() });
-        if !results.iter().any(|r| matches!(r, Ok(Ok(_)))) { return Err(if online() { "YouTube no respondió. Inténtalo de nuevo en un momento." } else { OFFLINE }.into()); }
-        let mut rows: Vec<Video> = vec![]; for v in results.into_iter().flatten().flatten().flatten().filter(is_song) { if !rows.iter().any(|r| r.id == v.id) { rows.push(v); } }
-        rows.sort_by_key(|v| std::cmp::Reverse((v.free, song_score(v))));
-        Ok(rows)
+        let page = |sp: &str| { let mut url = Url::parse("https://www.youtube.com/results").expect("URL fija"); url.query_pairs_mut().append_pair("search_query", query).append_pair("sp", sp); url.to_string() };
+        // YouTube Music dice cuáles son las canciones, aunque sin artista ni duración: de ahí solo se usa el identificador.
+        let mut music = Url::parse("https://music.youtube.com/search").expect("URL fija"); music.query_pairs_mut().append_pair("q", query); music.set_fragment(Some("songs"));
+        // «Provided to YouTube» es lo que escriben las discográficas. Los dos filtros son Creative Commons de 4 a 20 minutos y de menos de 4.
+        let from = [(format!("ytsearch20:{query} \"Provided to YouTube\""), false), (format!("ytsearch15:{query} official audio"), false), (format!("ytsearch15:{query}"), false), (music.to_string(), false), (page("EgQYAzAB"), true), (page("EgQYATAB"), true)];
+        let mut got: Vec<Result<Vec<Video>, String>> = std::thread::scope(|s| { let jobs: Vec<_> = from.iter().map(|(term, free)| s.spawn(move || list(term, "20", *free))).collect(); jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("La búsqueda falló.".into()))).collect() });
+        if got.iter().all(|r| r.is_err()) { return got.swap_remove(0); }
+        let mut got = got.into_iter().map(|r| r.unwrap_or_default()); let mut next = || got.next().unwrap_or_default(); let label = next(); let mut wide = next(); wide.extend(next()); let songs: Vec<String> = next().into_iter().map(|v| v.id).collect(); let mut free = next(); free.extend(next());
+        Ok(super::sort_songs(query, label, wide, &songs, free))
     }
     /// Datos de un enlace. Si YouTube no contesta, al menos se puede enlazar un archivo.
     pub fn look_up(id: &str) -> Video {
@@ -254,10 +252,10 @@ mod desktop {
 
     fn download(v: &Video, dir: &Path, mp4: bool, part: &AtomicU32, stop: &AtomicBool) -> Result<PathBuf, String> {
         if v.dur > LONGEST { return Err("dura más de media hora".into()); } fs::create_dir_all(dir).map_err(|e| e.to_string())?; let url = format!("https://www.youtube.com/watch?v={}", v.id);
-        // La licencia se vuelve a mirar en la página del vídeo: sin ella, yt-dlp no baja nada.
+        // Se baja cualquier canción; solo se limita la duración y se descartan los directos.
         // Sin ffmpeg no se puede convertir ni unir: se toma lo que YouTube ya da en un solo archivo.
         let ffmpeg = crate::film::works(&crate::film::ffmpeg()); let kind: &[&str] = match (mp4, ffmpeg) { (false, true) => &["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0"], (false, false) => &["-f", "bestaudio[ext=m4a]/best[ext=mp4]"], (true, true) => &["-f", "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]", "--merge-output-format", "mp4"], (true, false) => &["-f", "b[ext=mp4]"] };
-        let mut child = tool().args(["--no-playlist", "--newline", "--progress", "--progress-template", "download:PARTE %(progress._percent_str)s", "--match-filters", &format!("license*='Creative Commons' & duration<=?{LONGEST} & !is_live"), "--no-mtime", "-o", "%(title).120B [%(id)s].%(ext)s", "--print", "after_move:%(.{filepath,title,channel,license})j", "-P"]).arg(dir).args(kind).args(Some(crate::film::ffmpeg()).filter(|p| p.is_absolute()).map(|p| format!("--ffmpeg-location={}", p.display()))).arg("--").arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| MISSING.to_owned())?;
+        let mut child = tool().args(["--no-playlist", "--newline", "--progress", "--progress-template", "download:PARTE %(progress._percent_str)s", "--match-filters", &format!("duration<=?{LONGEST} & !is_live"), "--no-mtime", "-o", "%(title).120B [%(id)s].%(ext)s", "--print", "after_move:%(.{filepath,title,channel,license})j", "-P"]).arg(dir).args(kind).args(Some(crate::film::ffmpeg()).filter(|p| p.is_absolute()).map(|p| format!("--ffmpeg-location={}", p.display()))).arg("--").arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| MISSING.to_owned())?;
         let (tx, rx) = mpsc::channel::<String>(); let pipes: [Box<dyn Read + Send>; 2] = [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
         for p in pipes { let tx = tx.clone(); std::thread::spawn(move || { for l in BufReader::new(p).split(b'\n').map_while(Result::ok) { let _ = tx.send(String::from_utf8_lossy(&l).trim().to_owned()); } }); } drop(tx);
         let (mut got, mut bad) = (None, None);
@@ -269,7 +267,7 @@ mod desktop {
             }
         }
         let ok = child.wait().is_ok_and(|s| s.success()); if let Some(b) = bad { eprintln!("yt-dlp: {b}"); }
-        match got { Some(g) if ok && g.filepath.is_file() => { credit(dir, &g, &url); Ok(g.filepath) } _ if ok => Err("su autor no la publicó con licencia libre".into()), _ => Err("no se pudo bajar. Prueba otra vez o actualiza yt-dlp".into()) }
+        match got { Some(g) if ok && g.filepath.is_file() => { credit(dir, &g, &url); Ok(g.filepath) } _ if ok => Err("no se pudo bajar. Prueba otra vez o actualiza yt-dlp".into()), _ => Err("no se pudo bajar. Prueba otra vez o actualiza yt-dlp".into()) }
     }
     /// Quita los trozos de una descarga cancelada.
     fn clean(dir: &Path, id: &str) { for e in fs::read_dir(dir).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.contains(&format!("[{id}]")) && (n.ends_with(".part") || n.ends_with(".ytdl")) { let _ = fs::remove_file(e.path()); } } }
@@ -288,15 +286,28 @@ mod desktop {
     }
 }
 
+/// Minúsculas sin acentos ni signos.
 #[cfg(not(target_os = "android"))]
-fn song_score(video: &Video) -> u8 {
-    let title = video.title.to_lowercase();
-    let channel = video.channel.to_lowercase();
-    let mut score = 0;
-    for (phrase, points) in [("official music video", 8), ("video oficial", 8), ("official audio", 7), ("provided to youtube", 7), ("letra", 4), ("lyrics", 4), ("audio oficial", 7), ("music video", 6), (" - topic", 5)] {
-        if title.contains(phrase) || channel.contains(phrase) { score += points; }
+fn words(s: &str) -> Vec<String> {
+    let s: String = s.to_lowercase().chars().map(|c| match c { 'á' | 'à' | 'ä' | 'â' => 'a', 'é' | 'è' | 'ë' | 'ê' => 'e', 'í' | 'ì' | 'ï' | 'î' => 'i', 'ó' | 'ò' | 'ö' | 'ô' => 'o', 'ú' | 'ù' | 'ü' | 'û' => 'u', 'ñ' => 'n', c => c }).collect();
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+/// Originales primero, de la más segura a la menos, y después las libres. `label`: lo que dan las discográficas; `songs`: lo que YouTube Music llama canción.
+#[cfg(not(target_os = "android"))]
+fn sort_songs(query: &str, label: Vec<Video>, wide: Vec<Video>, songs: &[String], free: Vec<Video>) -> Vec<Video> {
+    const ALTERED: [&str; 28] = ["cover", "covers", "karaoke", "instrumental", "remix", "remixed", "mashup", "nightcore", "slowed", "sped", "8d", "live", "vivo", "tribute", "tributo", "lyrics", "lyric", "letra", "sub", "subtitulado", "traducida", "tutorial", "acapella", "acoustic", "acustico", "reverb", "bootleg", "edit"];
+    let asked = words(query); let labels = label.len(); let mut all: Vec<(i32, Video)> = vec![];
+    for (i, mut v) in label.into_iter().chain(wide).enumerate() {
+        if !is_song(&v) || all.iter().any(|(_, o)| o.id == v.id) { continue; }
+        let title = words(&v.title); if title.iter().any(|w| ALTERED.contains(&w.as_str()) && !asked.contains(w)) { continue; }
+        let mut by = words(&v.channel).concat(); for tail in ["topic", "vevo", "oficial", "official"] { if let Some(b) = by.strip_suffix(tail) { by = b.into(); } }
+        let known = songs.contains(&v.id); let artist = by.len() > 2 && (asked.concat().contains(&by) || title.concat().contains(&by));
+        if !(known || artist) { continue; } let whole = asked.iter().all(|w| title.contains(w) || by.contains(w.as_str()));
+        v.orig = true; all.push((known as i32 * 3 + artist as i32 * 4 + whole as i32 * 4 + (i < labels) as i32 * 2, v));
     }
-    score
+    all.sort_by_key(|(n, _)| std::cmp::Reverse(*n)); let mut rows: Vec<Video> = all.into_iter().map(|(_, v)| v).collect();
+    for v in free { if !is_song(&v) { continue; } if let Some(o) = rows.iter_mut().find(|o| o.id == v.id) { o.free = true; } else { rows.push(v); } }
+    rows
 }
 
 /// ¿Es una canción suelta? Fuera sesiones largas, clips, conciertos, entrevistas, reacciones y noticias.
@@ -315,6 +326,16 @@ mod tests {
         let song = |t: &str, dur| is_song(&Video { title: t.into(), dur, ..Default::default() });
         for (t, d) in [("Baby", 215), ("Justin Bieber - Changes ( Music Audio 2020)", 270), ("Aventura, Bad Bunny - Volví (Letra/Lyrics)", 232), ("Tyree - House Music Is My Life (Hip House Remix)", 354), ("LA CUMBIA POTOSINA ((LIMPIA)) 2025 GRUPO JUJUY", 289), ("Live Your Life", 338), ("Bad Bunny - Caile (Instrumental)", 273)] { assert!(song(t, d), "{t}"); }
         for (t, d) in [("Justin & Hailey Bieber | House Tour UPDATED", 556), ("Was Justin Bieber Really a Victim of Diddy? The Shocking Truth", 608), ("Justin Bieber Live at Jingle Ball | Atlanta", 245), ("Me infiltre al Concierto de BAD BUNNY", 930), ("Justin Bieber- Baby (COVER)", 21), ("Deep House Mix 2025", 3600), ("Best Deep House Mix 2026 Night Drive Music", 506), ("The BEST Deep House Music For UNWINDING By The Ocean", 280), ("¿Cómo Bad Bunny conquistó el mundo?", 288), ("Bad Bunny Callaíta (Live) Mexico City", 300), ("True Jackson Meets Justin Bieber!", 426)] { assert!(!song(t, d), "{t}"); }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn pone_delante_las_originales() {
+        let v = |id: &str, t: &str, c: &str| Video { id: id.into(), title: t.into(), channel: c.into(), dur: 200, ..Default::default() };
+        let rows = sort_songs("bad bunny titi me pregunto", vec![v("otra", "Me Porto Bonito", "Bad Bunny"), v("copia", "Titi Me Pregunto", "Release - Topic"), v("buena", "Tití Me Preguntó", "Bad Bunny")],
+            vec![v("remix", "Bad Bunny - Tití Me Preguntó (Remix)", "Bad Bunny"), v("letra", "Bad Bunny - Tití Me Preguntó (Letra)", "Letras"), v("buena", "Tití Me Preguntó", "Bad Bunny")], &["buena".into(), "copia".into()], vec![Video { free: true, ..v("libre", "Titi me pregunto cover", "Alguien") }]);
+        assert_eq!(rows[0].id, "buena"); assert!(rows.iter().all(|v| v.id != "remix" && v.id != "letra")); let l = rows.last().unwrap(); assert!(l.id == "libre" && l.free && !l.orig);
+        assert_eq!(sort_songs("gasolina remix", vec![], vec![v("r", "Gasolina (Remix)", "Daddy Yankee")], &["r".into()], vec![]).len(), 1);
     }
 
     #[test]

@@ -1,0 +1,91 @@
+{
+  "name": "404hz",
+  "productName": "404 Hz",
+  "version": "1.0.0",
+  "description": "Mezclador de DJ de dos platos",
+  "author": "404 Hz",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "web": "python3 -m http.server 8765",
+    "dist": "npm run core && electron-builder --publish never",
+    "core": "node core/build.js"
+  },
+  "build": {
+    "appId": "app.hz404.dj",
+    "files": [
+      "main.js",
+      "index.html",
+      "style.css",
+      "app.js",
+      "engine.js",
+      "library.js",
+      "store.js",
+      "video.js",
+      "midi.js",
+      "preload.js",
+      "linux-audio.js",
+      "sources.js",
+      "remote.js",
+      "remote.html",
+      "worker.js",
+      "worklet.js",
+      "settings.js",
+      "browser.js",
+      "sampler.js",
+      "catalogs.js",
+      "disk.js",
+      "jog.js",
+      "schedule.js",
+      "core.js"
+    ],
+    "artifactName": "404Hz-${version}-${os}-${arch}.${ext}",
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.music"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "AudioVideo"
+    },
+    "extraResources": [
+      {
+        "from": "core/bin/${os}-${arch}",
+        "to": "core"
+      }
+    ]
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

@@ -33,7 +33,7 @@ La APK usa [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor),
 
 ## Antes de instalar
 
-Los instaladores no llevan certificado de pago, así que Windows y macOS muestran un aviso la primera vez. Para usar YouTube (solo vídeos con licencia Creative Commons) hace falta `yt-dlp`. El vídeo y algunos formatos (WMV, WMA, WEBM) usan `ffmpeg`: si no lo tienes, la pestaña **VÍDEO** del mezclador lo instala con un botón.
+Los instaladores no llevan certificado de pago, así que Windows y macOS muestran un aviso la primera vez. Para cargar canciones de YouTube hace falta `yt-dlp`. El vídeo y algunos formatos (WMV, WMA, WEBM) usan `ffmpeg`: si no lo tienes, la pestaña **VÍDEO** del mezclador lo instala con un botón.
 
 ## Vídeo y efectos
 

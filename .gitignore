@@ -17,3 +17,5 @@ respaldos/
 *.aab
 *.jks
 *.keystore
+
+native/android/build/

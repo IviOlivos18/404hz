@@ -1,6 +1,6 @@
 [package]
 name = "hz404"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2024"
 description = "404 Hz: mezclador de DJ, versión nativa"
 

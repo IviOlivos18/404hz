@@ -36,7 +36,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
 
-/** Busca videos musicales y baja música de YouTube, solo la publicada con licencia Creative Commons. */
+/** Busca canciones y baja su audio de YouTube. */
 final class YoutubeAudio {
     /** Un plato guarda la canción entera en memoria. */
     static final int LONGEST = 15 * 60;
@@ -57,20 +57,19 @@ final class YoutubeAudio {
 
     private static synchronized void prepare() {
         if (!ready) {
-            // La licencia se reconoce por su título en inglés británico.
             NewPipe.init(new Http(), new Localization("en", "GB"));
             ready = true;
         }
     }
 
-    /** Resultados de la categoría Videos musicales: [{id,title,channel,dur}]. */
+    /** Resultados de la categoría Canciones: [{id,title,channel,dur}]. */
     static String search(String query) throws IOException, JSONException {
         prepare();
         JSONArray found = new JSONArray();
         Set<String> seen = new HashSet<>();
         try {
             SearchQueryHandler search = ServiceList.YouTube.getSearchQHFactory().fromQuery(
-                query, List.of(YoutubeSearchQueryHandlerFactory.MUSIC_VIDEOS), null);
+                query, List.of(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS), null);
             SearchInfo results = SearchInfo.getInfo(ServiceList.YouTube, search);
             for (var item : results.getRelatedItems()) {
                 if (!(item instanceof StreamInfoItem)) continue;
@@ -85,7 +84,7 @@ final class YoutubeAudio {
         } catch (IOException error) {
             throw error;
         } catch (Exception error) {
-            throw new Problem("No pude buscar videos musicales en YouTube. Inténtalo más tarde.");
+            throw new Problem("No pude buscar canciones en YouTube. Inténtalo más tarde.");
         }
         return found.toString();
     }
@@ -101,9 +100,6 @@ final class YoutubeAudio {
             throw error;
         } catch (Exception error) {
             throw new Problem("YouTube no dejó abrir este vídeo. Prueba con otro.");
-        }
-        if (!info.getLicence().contains("Creative Commons")) {
-            throw new Problem("Este vídeo no tiene licencia Creative Commons. Añade tu copia desde Archivos.");
         }
         if (info.getDuration() <= 0 || info.getDuration() > LONGEST) {
             throw new Problem("Solo caben canciones de hasta " + LONGEST / 60 + " minutos.");
