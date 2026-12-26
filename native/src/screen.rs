@@ -3,7 +3,7 @@ use crate::film::{H, Picture, W};
 use eframe::{egui, glow::{self, HasContext, PixelUnpackData}};
 use std::collections::HashMap;
 type Item = (&'static str, &'static str);
-/// Disponible en cada efecto: src(p) imagen, old(p) cuadro anterior, amt 0-1, time, beat (fase 0-1), level, hash(p).
+/// Disponible en cada efecto: src(p) imagen, old(p) cuadro anterior, amt 0-1, time, beat (fase 0-1), level, hash(p), band(x) fuerza de una frecuencia (0 grave, 1 aguda), hue(x) color del arcoíris.
 pub const EFFECTS: [Item; 18] = [
     ("Mosaico", "float n=mix(160.,14.,amt)*(1.-.3*(1.-beat));vec2 g=vec2(n,n*.5625);return src((floor(p*g)+.5)/g);"),
     ("Espejo", "vec2 q=vec2(p.x>.5?1.-p.x:p.x,p.y);return mix(src(p),src(q),step(.01,amt)*min(1.,amt*2.));"),
@@ -39,6 +39,17 @@ pub const TRANSITIONS: [Item; 6] = [
     ("Arena", "float h=hash(floor(p*vec2(120.,68.)));return h<k?old(p):src(p);"),
     ("Persiana", "return fract(p.y*10.)<k?old(p):src(p);"),
 ];
+/// Efectos que dibujan la música por frecuencias, encima de la imagen. El primero viene puesto; los demás están en la Tienda.
+pub const SHOW: [(&str, &str, &str); 8] = [
+    ("Anillo espectral", "Un aro de colores que crece con cada frecuencia", "vec2 c=(p-.5)*vec2(1.777,1.);float r=length(c),a=atan(c.x,c.y)/6.28318;float x=abs(a)*2.,b=band(x),R=.17+.035*pow(1.-beat,3.)+.03*level,h=.012+b*.26;vec3 k=hue(x*.85+time*.04);float o=r-R,f=smoothstep(-.003,.003,o)*smoothstep(.004,-.004,o-h);float n=.0022/(abs(o-h)+.0022)+.006/(abs(o)+.010);float i=smoothstep(.004,-.004,o+.012)*smoothstep(-.09*(.3+band(.02)),0.,o)*.35;return src(p)*(1.-.92*min(1.,amt*1.5))+k*(f*(.3+.7*o/h)+n*.75+i)*min(1.,amt*1.6);"),
+    ("Trenza de hilos", "Hilos blancos que se retuercen en un aro con la música", "vec2 c=(p-.5)*vec2(1.777,1.);float r=length(c),a=atan(c.x,c.y)/6.28318,q=a*6.28318,x=abs(a)*2.;vec4 g=1.+cos(q-vec4(0.,1.57,3.14,4.71)-time*.2);float e=dot(g,vec4(band(.05)*.8,band(.2),band(.42),band(.66)))*.25,low=band(.03),ri=.165+.012*sin(q*3.+time*.5)+.02*low-.03*e,ro=.355+.014*sin(q*2.-time*.4)+.03*low+.075*e;float s=(r-ri)/(ro-ri);vec3 o=vec3(0.);if(s>0.&&s<1.){float f=acos(1.-2.*s)/3.14159,n=22.,w=1.8+.9*level;for(int i=0;i<2;i++){float z=i==0?1.:-1.;float u=a*n+z*f*w*2.1+time*.35*z+(.45+.9*e)*sin(q*4.+f*4.+time*.9)*f*(1.-f)*3.;float id=mod(floor(u),n),h=hash(vec2(id,7.+float(i))),gx=n/(6.28318*r),gy=w*2.1/(3.14159*sqrt(max(s*(1.-s),.002))*(ro-ri));float d=abs(fract(u)-.5)/length(vec2(gx,gy)),m=smoothstep(.0021,.0007,d)+.0011/(d+.0011)*.22;m*=smoothstep(0.,.05,s-h*.1)*smoothstep(1.,.93,s+h*.05)*(.55+.45*h+.5*e);o+=m*(i==0?1.:.07)*mix(vec3(1.),hue(x*.8+time*.03),.12);}}return src(p)*(1.-.92*min(1.,amt*1.5))+o*min(1.,amt*1.6);"),
+    ("Corona de barras", "Barras de colores alrededor de un círculo", "vec2 c=(p-.5)*vec2(1.777,1.);float r=length(c),a=atan(c.x,c.y)/6.28318;float n=96.,g=(a+.5+time*.01)*n,x=abs((floor(g)+.5)/n*2.-1.);x=abs(fract(x*1.5)*2.-1.);float b=band(x),R=.18+.03*pow(1.-beat,3.),m=smoothstep(.5,.36,abs(fract(g)-.5));float o=r-R;float f=m*step(0.,o)*smoothstep(.003,-.003,o-.01-b*.24)+m*.5*step(0.,-o-.012)*smoothstep(.003,-.003,-o-.012-b*.07);return src(p)*(1.-.92*min(1.,amt*1.5))+hue((floor(g)+.5)/n+time*.03)*f*(.65+.6*b)*min(1.,amt*1.6);"),
+    ("Túnel de luz", "Aros que nacen del sonido y viajan hacia ti", "vec2 c=(p-.5)*vec2(1.777,1.);float r=length(c),a=atan(c.x,c.y)/6.28318;float x=abs(a)*2.,b=band(x),R=.07+b*.16;vec3 k=hue(x*.7+time*.09);float n=.004/(abs(r-R)+.004);vec3 t=old((p-.5)*(.965-.02*level)+.5)*(.9+.06*amt)-.004;return max(src(p)*(1.-amt),max(t,vec3(0.)))*(1.-n*.6)+k*n*min(1.,amt*1.5);"),
+    ("Flor de sonido", "Pétalos que se abren con las voces y los graves", "vec2 c=(p-.5)*vec2(1.777,1.);float r=length(c),a=atan(c.x,c.y)/6.28318;vec3 s=vec3(0.);for(int i=0;i<5;i++){float f=float(i);float e=band(f*.17+.04);float q=.09+f*.055+e*.13*(.55+.45*cos(a*6.28318*(5.+f)+time*(.6-f*.22)));float d=abs(r-q);s+=hue(f*.17+time*.05)*(.0028/(d+.0028)+smoothstep(.06,0.,d)*.13)*(.35+e);}return src(p)*(1.-.92*min(1.,amt*1.5))+s*min(1.,amt*1.6);"),
+    ("Ecualizador", "Barras de colores de lado a lado, con reflejo", "float n=48.,g=p.x*n,x=(floor(g)+.5)/n,b=band(x),m=smoothstep(.5,.38,abs(fract(g)-.5)),y=(p.y-.24)/.7;float s=step(.2,fract(max(y,0.)*26.));float f=m*s*step(0.,y)*step(y,b)+m*.28*step(0.,-y)*step(-y*2.2,b)*(1.+y*3.2);return src(p)*(1.-.8*amt)+hue(x*.8+time*.03)*f*(.6+.5*y)*min(1.,amt*1.6);"),
+    ("Cintas de color", "Ondas de luz que cruzan la pantalla", "vec3 s=vec3(0.);for(int i=0;i<7;i++){float f=float(i);float e=band(f*.13+.03);float y=.5+(.05+e*.3)*sin(p.x*(5.+f*1.3)+time*(1.+f*.23)+f)*sin(p.x*3.14159);s+=hue(f*.13+p.x*.25+time*.04)*.0045/(abs(p.y-y)+.0045)*(.3+e);}return src(p)*(1.-.92*min(1.,amt*1.5))+s*min(1.,amt*1.6);"),
+    ("Galaxia", "Cientos de puntos que giran y saltan con el ritmo", "vec2 c=(p-.5)*vec2(1.777,1.);float r=length(c),a=atan(c.x,c.y)/6.28318;vec3 s=vec3(0.);for(int i=0;i<70;i++){float f=float(i),h=hash(vec2(f,3.)),x=f/70.;float e=band(x),q=.06+x*.42+e*.1,t=time*(.5-x*.35)+h*6.28318;vec2 d=c-q*vec2(cos(t),sin(t));s+=hue(x+time*.03)*(.00002+.00016*e)/(dot(d,d)+.00006);}return src(p)*(1.-.92*min(1.,amt*1.5))+s*min(1.,amt*1.6);"),
+];
 /// Los que se instalan desde la Tienda, con su explicación. Los doce primeros de EFFECTS vienen puestos.
 pub const MORE: [(&str, &str, &str); 8] = [
     ("Acuarela", "Manchas suaves, como pintura mojada", "vec2 e=(2.+amt*10.)/res;vec3 a=vec3(9.);float m=9.;for(int i=0;i<4;i++){vec2 o=vec2(i==0||i==3?-1.:1.,i<2?-1.:1.)*e;vec3 c=(src(p)+src(p+o)+src(p+o*vec2(1.,0.))+src(p+o*vec2(0.,1.)))*.25;vec3 d=abs(src(p+o)-c)+abs(src(p+o*vec2(1.,0.))-c);float v=d.r+d.g+d.b;if(v<m){m=v;a=c;}}return a;"),
@@ -50,26 +61,56 @@ pub const MORE: [(&str, &str, &str); 8] = [
     ("Cuatro colores", "Cuatro copias teñidas, como un cartel pop", "vec2 g=p*2.,f=fract(g);float n=mod(floor(g.x)+floor(g.y)*2.,4.);float l=dot(src(f),vec3(.3,.59,.11));vec3 a=n<1.?vec3(1.,.35,.25):n<2.?vec3(.2,.75,1.):n<3.?vec3(1.,.8,.15):vec3(.45,1.,.5);return mix(src(p),mix(a*.15,a,smoothstep(.15,.8,l)),step(.02,amt));"),
     ("Latido", "La imagen se infla y brilla en cada golpe", "float k=pow(1.-beat,3.)*amt;vec2 c=p-.5;float z=1.-k*.25*(1.-dot(c,c)*2.);vec3 v=src(c*z+.5);return v*(1.+k*.6);"),
 ];
+pub fn visual(name: &str) -> Option<&'static str> { SHOW.iter().find(|e| e.0 == name).map(|e| e.2).or_else(|| VISUALS.iter().find(|e| e.0 == name).map(|e| e.1)) }
 /// Todo lo que ya trae la app, por nombre.
 pub fn effect(name: &str) -> Option<&'static str> { EFFECTS.iter().find(|e| e.0 == name).map(|e| e.1).or_else(|| MORE.iter().find(|e| e.0 == name).map(|e| e.2)) }
 /// Los que no necesitan instalarse.
 pub const BASE: usize = 12;
+pub const BANDS: usize = 64;
+const N: usize = 2048;
+/// Fuerza de cada frecuencia de la canción, de grave a aguda. Sube al momento y baja con calma, para que se vea bailar.
+pub struct Ear { pub bands: [f32; BANDS], win: Vec<f32>, re: Vec<f32>, im: Vec<f32> }
+impl Default for Ear { fn default() -> Self { Self { bands: [0.0; BANDS], win: (0..N).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos()).collect(), re: vec![0.0; N], im: vec![0.0; N] } } }
+impl Ear {
+    pub fn hear(&mut self, song: Option<(&[f32], &[f32])>, at: f64, sr: f64, dt: f32) {
+        let mut now = [0.0; BANDS]; if let Some((l, r)) = song {
+            let from = at as i64 - N as i64 / 2; for i in 0..N { let k = from + i as i64; let x = if k >= 0 && (k as usize) < l.len().min(r.len()) { (l[k as usize] + r[k as usize]) * 0.5 } else { 0.0 }; self.re[i] = x * self.win[i]; self.im[i] = 0.0; } fft(&mut self.re, &mut self.im);
+            let mag = |k: usize| (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt() / (N as f32 / 4.0);
+            for (b, v) in now.iter_mut().enumerate() { let edge = |b: f64| 45.0 * (14000.0f64 / 45.0).powf(b / BANDS as f64) * N as f64 / sr; let (a, z) = (edge(b as f64), edge(b as f64 + 1.0)); let k = a.floor() as usize; let mut m = mag(k) + (mag(k + 1) - mag(k)) * a.fract() as f32; for k in k + 1..(z.ceil() as usize).min(N / 2) { m = m.max(mag(k)); }
+                // Los agudos tienen menos energía: se compensan para que el aro se llene entero.
+                let db = 20.0 * m.max(1e-6).log10() + b as f32 * 0.36; *v = ((db + 52.0) / 50.0).clamp(0.0, 1.0).powf(1.5); }
+        }
+        for (v, n) in self.bands.iter_mut().zip(now) { *v = if n > *v { *v + (n - *v) * (dt * 28.0).min(1.0) } else { (*v - dt * 1.9).max(n) }; }
+    }
+}
+fn fft(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len(); let mut j = 0; for i in 1..n { let mut b = n >> 1; while j & b != 0 { j ^= b; b >>= 1; } j |= b; if i < j { re.swap(i, j); im.swap(i, j); } }
+    let mut len = 2; while len <= n { let w = -std::f64::consts::TAU / len as f64; for k in 0..len / 2 { let (s, c) = (w * k as f64).sin_cos(); let (s, c) = (s as f32, c as f32); let mut i = k; while i < n { let o = i + len / 2; let (x, y) = (re[o] * c - im[o] * s, re[o] * s + im[o] * c); (re[o], im[o]) = (re[i] - x, im[i] - y); re[i] += x; im[i] += y; i += len; } } len <<= 1; }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn el_oido_reconoce_graves_y_agudos() { for (hz, lo, hi) in [(60.0, 0, 8), (1000.0, 30, 39), (9000.0, 56, 63)] { let l: Vec<f32> = (0..48000).map(|i| (std::f64::consts::TAU * hz * i as f64 / 48000.0).sin() as f32 * 0.5).collect(); let mut e = Ear::default(); for _ in 0..20 { e.hear(Some((&l, &l)), 24000.0, 48000.0, 0.016); } let top = (0..BANDS).max_by(|a, b| e.bands[*a].total_cmp(&e.bands[*b])).unwrap(); assert!((lo..=hi).contains(&top) && e.bands[top] > 0.6, "{hz}: {top} {}", e.bands[top]); for _ in 0..60 { e.hear(None, 0.0, 48000.0, 0.016); } assert!(e.bands.iter().all(|b| *b == 0.0)); } }
+}
 /// Un efecto listo para usar: uno o varios pasos, cada uno con su fuerza.
 pub type Steps = Vec<(std::rc::Rc<str>, f32)>;
 const COPY: &str = "return src(p);";
 const FILM: &str = "vec2 q=vec2(p.x,1.-p.y);float y=(texture(tex,q).r-.0627)*1.164,u=texture(tex2,q).r-.5,v=texture(tex3,q).r-.5;return vec3(y+1.793*v,y-.213*u-.533*v,y+2.112*u);";
 const HEAD: &str = "in vec2 uv;out vec4 color;uniform sampler2D tex,tex2,tex3;uniform float amt,time,beat,level,k;uniform vec2 res;uniform vec3 tint;
 vec3 src(vec2 p){return texture(tex,clamp(p,0.,1.)).rgb;}vec3 old(vec2 p){return texture(tex2,clamp(p,0.,1.)).rgb;}
-float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}\n";
-#[derive(Clone, Copy, Default)]
-pub struct Mood { pub time: f32, pub beat: f32, pub level: f32, pub tint: [f32; 3] }
+float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+uniform float spec[64];float band(float x){x=clamp(x,0.,1.)*62.99;int i=int(x);return mix(spec[i],spec[i+1],fract(x));}
+vec3 hue(float h){return clamp(abs(mod(h*6.+vec3(0.,4.,2.),6.)-3.)-1.,0.,1.);}\n";
+#[derive(Clone, Copy)]
+pub struct Mood { pub spec: [f32; BANDS], pub time: f32, pub beat: f32, pub level: f32, pub tint: [f32; 3] }
 /// Lo que muestra un plato: su vídeo o un visual, y el efecto que le toque.
-pub struct Side { pub film: Option<Picture>, pub visual: usize, pub fx: Steps, pub mood: Mood }
+pub struct Side { pub film: Option<Picture>, /// Lo que se dibuja si no hay vídeo; nada es negro.
+    pub visual: Option<&'static str>, pub fx: Steps, pub mood: Mood }
 #[derive(Clone, Copy)]
 struct Target { t: glow::Texture, f: glow::Framebuffer }
-type Uniforms = [Option<glow::UniformLocation>; 10];
-const NAMES: [&str; 10] = ["tex", "tex2", "tex3", "amt", "time", "beat", "level", "k", "res", "tint"];
-pub struct Gpu { gl: std::sync::Arc<glow::Context>, head: String, vao: glow::VertexArray, progs: HashMap<String, (glow::Program, Uniforms)>, film: [[glow::Texture; 3]; 2], seen: [Option<(i64, usize)>; 2], src: [Target; 2], ping: Target, pong: Target, prev: Target, screen: Target, /// Plato A, plato B y salida.
+type Uniforms = [Option<glow::UniformLocation>; 11];
+const NAMES: [&str; 11] = ["tex", "tex2", "tex3", "amt", "time", "beat", "level", "k", "res", "tint", "spec"];
+pub struct Gpu { gl: std::sync::Arc<glow::Context>, head: String, vao: glow::VertexArray, progs: HashMap<String, (glow::Program, Uniforms)>, film: [[glow::Texture; 3]; 2], seen: [Option<(i64, usize)>; 2], src: [Target; 2], ping: Target, pong: Target, prev: Target, black: Target, screen: Target, /// Plato A, plato B y salida.
     pub ids: [egui::TextureId; 3], /// Programas que esta tarjeta no pudo preparar.
     pub bad: Vec<String>, warm: usize }
 impl Gpu {
@@ -80,8 +121,8 @@ impl Gpu {
         unsafe {
             let vao = gl.create_vertex_array()?; let film = [[texture(&gl)?, texture(&gl)?, texture(&gl)?], [texture(&gl)?, texture(&gl)?, texture(&gl)?]];
             for t in &film { for (i, t) in t.iter().enumerate() { let (w, h) = plane(i); gl.bind_texture(glow::TEXTURE_2D, Some(*t)); gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, w, h, 0, glow::RED, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None)); } }
-            let (src, ping, pong, prev, screen) = ([target(&gl)?, target(&gl)?], target(&gl)?, target(&gl)?, target(&gl)?, target(&gl)?); gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            let ids = [src[0].t, src[1].t, screen.t].map(|t| frame.register_native_glow_texture(t)); let mut g = Self { gl, head, vao, progs: HashMap::new(), film, seen: [None; 2], src, ping, pong, prev, screen, ids, bad: vec![], warm: 0 }; g.program(COPY)?; Ok(g)
+            let black = target(&gl)?; let (src, ping, pong, prev, screen) = ([target(&gl)?, target(&gl)?], target(&gl)?, target(&gl)?, target(&gl)?, target(&gl)?); gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            let ids = [src[0].t, src[1].t, screen.t].map(|t| frame.register_native_glow_texture(t)); let mut g = Self { gl, head, vao, progs: HashMap::new(), film, seen: [None; 2], src, ping, pong, prev, black, screen, ids, bad: vec![], warm: 0 }; g.program(COPY)?; Ok(g)
         }
     }
     unsafe fn program(&mut self, body: &str) -> Result<(glow::Program, Uniforms), String> {
@@ -94,14 +135,14 @@ impl Gpu {
         }
     }
     /// Prepara un programa por cuadro, para que ningún efecto dé un tirón la primera vez.
-    unsafe fn prepare(&mut self) { let all = EFFECTS.iter().chain(&VISUALS).chain(&TRANSITIONS).copied().chain(MORE.iter().map(|m| (m.0, m.2))); if let Some((n, b)) = all.into_iter().nth(self.warm) { self.warm += 1; if let Err(e) = unsafe { self.program(b) } { eprintln!("vídeo: {n}: {e}"); self.bad.push(n.into()); } } }
+    unsafe fn prepare(&mut self) { let all = EFFECTS.iter().chain(&VISUALS).chain(&TRANSITIONS).copied().chain(SHOW.iter().chain(&MORE).map(|m| (m.0, m.2))); if let Some((n, b)) = all.into_iter().nth(self.warm) { self.warm += 1; if let Err(e) = unsafe { self.program(b) } { eprintln!("vídeo: {n}: {e}"); self.bad.push(n.into()); } } }
     /// Comprueba un efecto que trae el usuario antes de aceptarlo.
     pub fn test(&mut self, body: &str) -> Result<(), String> { /* SAFETY: como en `render`. */ unsafe { self.program(body).map(|_| ()) } }
     pub fn warmed(&self) -> usize { self.warm }
     unsafe fn pass(&mut self, body: &str, out: Target, tex: [glow::Texture; 3], m: Mood, amt: f32, k: f32) -> Result<(), String> { unsafe {
         let (p, u) = self.program(body)?; let gl = &self.gl; gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out.f)); gl.use_program(Some(p));
         for (i, t) in tex.iter().enumerate() { gl.active_texture(glow::TEXTURE0 + i as u32); gl.bind_texture(glow::TEXTURE_2D, Some(*t)); gl.uniform_1_i32(u[i].as_ref(), i as i32); }
-        for (i, v) in [amt, m.time, m.beat, m.level, k].into_iter().enumerate() { gl.uniform_1_f32(u[3 + i].as_ref(), v); } gl.uniform_2_f32(u[8].as_ref(), W as f32, H as f32); gl.uniform_3_f32(u[9].as_ref(), m.tint[0], m.tint[1], m.tint[2]); gl.draw_arrays(glow::TRIANGLES, 0, 3); Ok(())
+        for (i, v) in [amt, m.time, m.beat, m.level, k].into_iter().enumerate() { gl.uniform_1_f32(u[3 + i].as_ref(), v); } gl.uniform_2_f32(u[8].as_ref(), W as f32, H as f32); gl.uniform_3_f32(u[9].as_ref(), m.tint[0], m.tint[1], m.tint[2]); gl.uniform_1_f32_slice(u[10].as_ref(), &m.spec); gl.draw_arrays(glow::TRIANGLES, 0, 3); Ok(())
     } }
     pub fn render(&mut self, sides: [Side; 2], trans: usize, k: f32, fx: &Steps) -> Result<(), String> {
         // SAFETY: mismo contexto que en `new`; al acabar se deja como lo espera egui, que vuelve a fijar el resto de su estado.
@@ -111,16 +152,16 @@ impl Gpu {
         }
     }
     unsafe fn paint(&mut self, sides: [Side; 2], trans: usize, k: f32, fx: &Steps) -> Result<(), String> { unsafe {
-        let lead = sides[(k > 0.5) as usize].mood;
+        let mut lead = sides[(k > 0.5) as usize].mood; for i in 0..BANDS { lead.spec[i] = sides[0].mood.spec[i] * (1.0 - k) + sides[1].mood.spec[i] * k; }
         for (d, s) in sides.into_iter().enumerate() {
-            let out = if s.fx.is_empty() { self.src[d] } else { self.ping }; let f = self.film[d];
+            let straight = s.fx.is_empty() && (s.film.is_some() || s.visual.is_none()); let out = if straight { self.src[d] } else { self.ping }; let f = self.film[d];
             if let Some((i, b)) = &s.film {
                 let key = (*i, b.as_ptr() as usize); if self.seen[d] != Some(key) { self.seen[d] = Some(key); let gl = &self.gl; gl.active_texture(glow::TEXTURE0); gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1); let mut at = 0; for (i, t) in f.iter().enumerate() { let (w, h) = plane(i); let n = (w * h) as usize; gl.bind_texture(glow::TEXTURE_2D, Some(*t)); gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w, h, glow::RED, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(Some(&b[at..at + n]))); at += n; } }
                 self.pass(FILM, out, f, s.mood, 0.0, 0.0)?;
-            } else { self.pass(VISUALS[s.visual % VISUALS.len()].1, out, f, s.mood, 0.0, 0.0)?; }
+            } else { self.pass(s.visual.unwrap_or(COPY), out, [self.black.t, self.src[d].t, f[0]], s.mood, 1.0, 0.0)?; }
             // El cuadro anterior del plato es el que se está viendo: se copia al final, para no leer y escribir la misma textura.
             for (b, amt) in &s.fx { self.pass(b, self.pong, [self.ping.t, self.src[d].t, f[0]], s.mood, *amt, 0.0)?; std::mem::swap(&mut self.ping, &mut self.pong); }
-            if !s.fx.is_empty() { self.pass(COPY, self.src[d], [self.ping.t; 3], s.mood, 0.0, 0.0)?; }
+            if !straight { self.pass(COPY, self.src[d], [self.ping.t; 3], s.mood, 0.0, 0.0)?; }
         }
         self.pass(TRANSITIONS[trans % TRANSITIONS.len()].1, self.ping, [self.src[0].t, self.src[1].t, self.film[0][0]], lead, 0.0, k)?;
         for (b, amt) in fx { self.pass(b, self.pong, [self.ping.t, self.prev.t, self.film[0][0]], lead, *amt, 0.0)?; std::mem::swap(&mut self.ping, &mut self.pong); }

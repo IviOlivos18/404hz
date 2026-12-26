@@ -3,7 +3,16 @@ use super::*;
 use serde_json::{Value, json};
 use std::{collections::HashSet, io::{BufRead, BufReader, Read, Write}, net::{Ipv4Addr, TcpListener, TcpStream}, sync::{Mutex, atomic::{AtomicBool, AtomicUsize}, mpsc::{Receiver, Sender, SyncSender, sync_channel}}};
 const PAGE: &str = include_str!("../../assets/mando.html");
+const FONTS: [&[u8]; 2] = [include_bytes!("../../assets/JetBrainsMono-Regular.ttf"), include_bytes!("../../assets/JetBrainsMono-Bold.ttf")];
 const LIMIT: u64 = 16384;
+/// Carpetas que el teléfono puede recorrer: las que ya salen en la biblioteca, sin el disco entero ni nada oculto.
+fn inside(p: &Path, roots: &[PathBuf]) -> Option<PathBuf> { let p = p.canonicalize().ok()?; roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| p.strip_prefix(&r).is_ok_and(|x| !x.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')))).then_some(p) }
+fn b64(b: &[u8]) -> String { const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; let mut o = String::with_capacity(b.len() * 4 / 3 + 4); for c in b.chunks(3) { let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32; for i in 0..4 { o.push(if i <= c.len() { A[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' }); } } o }
+/// Onda de una canción a unas 90 columnas por segundo: el teléfono la dibuja y la mueve él solo.
+fn wave_event(w: Option<&hz404_core::analysis::Wave>, sr: f64) -> String {
+    let Some(w) = w else { return json!({ "n": 0 }).to_string() }; let hop = hz404_core::analysis::HOP as f64; let step = ((sr / hop / 90.0).round() as usize).max(1); let cut = |v: &[u8]| b64(&v.chunks(step).map(|c| *c.iter().max().unwrap()).collect::<Vec<_>>());
+    json!({ "n": w.lo.len().div_ceil(step), "cps": sr / hop / step as f64, "lo": cut(&w.lo), "mi": cut(&w.mi), "hi": cut(&w.hi) }).to_string()
+}
 /// Puertos del mando: el primero libre. Son fijos para que el permiso del cortafuegos valga siempre.
 const PORTS: std::ops::RangeInclusive<u16> = 8787..=8789;
 /// Redes de casa. Internet no entra aquí, y el permiso sirve en cualquier wifi.
@@ -42,7 +51,8 @@ fn unwall() -> Result<(), String> {
 struct Wall { on: bool, busy: bool, why: String }
 enum Msg { Cmd(Vec<Value>), Hello, Gone }
 struct Hub { token: String, stop: AtomicBool, conns: AtomicUsize, last: Mutex<HashMap<&'static str, String>>, clients: Mutex<Vec<SyncSender<String>>> }
-pub struct Phone { yt: String, wall: Arc<Mutex<Wall>>, hub: Arc<Hub>, port: u16, rx: Receiver<Msg>, pub url: String, qr: Option<(usize, Vec<bool>)>, checked: Instant, sent: Instant, lib: (Option<(u64, usize)>, Instant), held: HashSet<String>, touched: [bool; 2], pub n: usize }
+pub struct Phone { /// Onda enviada de cada plato, y respuestas que se preparan aparte para no frenar la ventana.
+    waves: [usize; 2], late: (Sender<(&'static str, Value)>, Receiver<(&'static str, Value)>), net: Option<bool>, yt: String, wall: Arc<Mutex<Wall>>, hub: Arc<Hub>, port: u16, rx: Receiver<Msg>, pub url: String, qr: Option<(usize, Vec<bool>)>, checked: Instant, sent: Instant, lib: (Option<(u64, usize, usize)>, Instant), book: (Option<(u64, usize, usize)>, Arc<Vec<Track>>), shelf: Arc<Mutex<(PathBuf, Vec<PathBuf>, Arc<Vec<Track>>)>>, held: HashSet<String>, touched: [bool; 2], pub n: usize }
 
 fn lan() -> Vec<Ipv4Addr> {
     let home = |i: &Ipv4Addr| !(i.octets()[0] == 192 && i.octets()[1] == 168 || i.octets()[0] == 10);
@@ -64,6 +74,7 @@ fn serve(hub: &Hub, mut s: TcpStream, tx: &Sender<Msg>, wake: &(dyn Fn() + Send 
         if !same(key, &hub.token) { answer(&mut s, "403 Forbidden", "text/plain", "Escanea de nuevo el código QR de 404 Hz."); return None; }
         if len > LIMIT { answer(&mut s, "413 Content Too Large", "text/plain", ""); return None; } let mut body = vec![0; len as usize]; r.read_exact(&mut body).ok()?;
         let fine = match (verb, path) {
+            ("GET", "/letra") => { let f = FONTS[query.contains("b=1") as usize]; write!(s, "HTTP/1.1 200 OK\r\nContent-Type: font/ttf\r\nContent-Length: {}\r\nCache-Control: private, max-age=604800\r\n\r\n", f.len()).is_ok() && s.write_all(f).is_ok() }
             ("GET", "/") => answer(&mut s, "200 OK", "text/html", PAGE),
             ("POST", "/cmd") => match serde_json::from_slice::<Vec<Value>>(&body) { Ok(mut l) => { l.truncate(200); tx.send(Msg::Cmd(l)).ok()?; wake(); s.write_all(b"HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n\r\n").is_ok() } Err(_) => answer(&mut s, "400 Bad Request", "text/plain", "") },
             ("GET", "/events") => {
@@ -87,11 +98,11 @@ impl Phone {
             if h.stop.load(Relaxed) { break; } let Ok(s) = s else { std::thread::sleep(Duration::from_millis(50)); continue }; if h.conns.load(Relaxed) >= 48 { continue; }
             h.conns.fetch_add(1, Relaxed); let (h, tx, wake) = (h.clone(), tx.clone(), wake.clone()); std::thread::spawn(move || { serve(&h, s, &tx, &*wake); h.conns.fetch_sub(1, Relaxed); });
         });
-        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { yt: String::new(), wall: Default::default(), hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); if cfg!(windows) { let w = p.wall.clone(); std::thread::spawn(move || { let on = walled(); w.lock().unwrap().on = on; }); } Ok(p)
+        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { waves: [usize::MAX; 2], late: std::sync::mpsc::channel(), net: None, yt: String::new(), wall: Default::default(), hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), book: Default::default(), shelf: Default::default(), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); if cfg!(windows) { let w = p.wall.clone(); std::thread::spawn(move || { let on = walled(); w.lock().unwrap().on = on; }); } Ok(p)
     }
     /// Dirección y código QR; se rehacen si cambia la red.
     fn address(&mut self) { self.checked = Instant::now(); if cfg!(target_os = "linux") { self.wall.lock().unwrap().on = walled(); } let url = lan().first().map(|i| format!("http://{i}:{}/?k={}", self.port, self.hub.token)).unwrap_or_default(); if url != self.url { self.qr = qrcode::QrCode::new(&url).ok().filter(|_| !url.is_empty()).map(|q| (q.width(), q.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect())); self.url = url; } }
-    fn push(&self, t: &'static str, d: String) { let m = event(t, &d); if t != "msg" { self.hub.last.lock().unwrap().insert(t, d); } self.hub.clients.lock().unwrap().retain(|c| c.try_send(m.clone()).is_ok()); }
+    fn push(&self, t: &'static str, d: String) { let m = event(t, &d); if t != "msg" && t != "list" { self.hub.last.lock().unwrap().insert(t, d); } self.hub.clients.lock().unwrap().retain(|c| c.try_send(m.clone()).is_ok()); }
 }
 impl Drop for Phone { fn drop(&mut self) { self.hub.stop.store(true, Relaxed); self.hub.clients.lock().unwrap().clear(); let _ = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_millis(300)); } }
 
@@ -106,10 +117,31 @@ impl App {
     /// Código nuevo: los teléfonos que tenían el anterior dejan de entrar.
     fn phone_renew(&mut self, ctx: &egui::Context) { self.phone_stop(); self.store.phone_key.clear(); self.phone_on(ctx); }
     /// Lo que el teléfono ve de YouTube: solo lo que se puede cargar desde ahí.
-    fn phone_youtube(&self) -> String {
+    fn phone_youtube(&self, net: Option<bool>) -> String {
         let rows: Vec<Value> = self.x.yt.rows.iter().filter_map(|v| { let own = self.youtube_track(v).is_some(); (own || v.free).then(|| json!({ "id": v.id, "title": v.title, "artist": v.channel, "dur": v.dur, "own": own, "part": self.x.yt.jobs.get(&v.id).map(|j| (j.part() * 100.0) as u32) })) }).collect();
-        let note = if self.x.yt.busy { "Buscando…" } else if !self.x.yt.rows.is_empty() && rows.is_empty() { "Nada con licencia Creative Commons. Prueba con otras palabras." } else if rows.is_empty() { &self.x.yt.note } else { "" }; json!({ "note": note, "rows": rows }).to_string()
+        let note = if self.x.yt.busy { "Buscando…" } else if !self.x.yt.rows.is_empty() && rows.is_empty() { "Nada con licencia Creative Commons. Prueba con otras palabras." } else if rows.is_empty() { &self.x.yt.note } else { "" }; json!({ "note": note, "rows": rows, "net": net, "busy": self.x.yt.busy }).to_string()
     }
+    /// Carpetas de arriba del todo: fijadas, propias y las del equipo.
+    fn phone_roots(&self) -> Vec<(String, PathBuf)> { let mut v: Vec<(String, PathBuf)> = vec![]; let named = |p: &PathBuf| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p.clone()); for (n, p) in self.store.pins.iter().chain(&self.store.roots).map(named).chain(self.roots.iter().cloned()) { if p.parent().is_some() && !v.iter().any(|x| x.1 == p) { v.push((n, p)); } } v }
+    /// Una página de canciones para el teléfono: `*` es toda la música, vacío las carpetas de arriba y lo demás una carpeta. Se prepara en otro hilo.
+    fn phone_list(&self, p: &mut Phone, m: &Value, ctx: &egui::Context) {
+        let at = m["id"].as_str().unwrap_or("").to_string(); let q = m["q"].as_str().unwrap_or("").chars().take(200).collect::<String>(); let from = m["from"].as_u64().unwrap_or(0) as usize; let many = m["many"].as_u64().unwrap_or(80).clamp(1, 400) as usize; let k = m["k"].clone(); let roots = self.phone_roots();
+        if at.is_empty() { p.push("list", json!({ "k": k, "at": "", "from": 0, "total": 0, "dirs": roots.iter().map(|(n, p)| json!([n, p.to_string_lossy()])).collect::<Vec<_>>(), "songs": [] }).to_string()); return; }
+        let all = at == "*"; let sig = self.phone_sig(); if all && p.book.0 != Some(sig) { let mut seen = HashSet::new(); let mut l: Vec<Track> = self.store.tracks.values().chain(&self.files).filter(|t| !t.bad && seen.insert(&t.path)).cloned().collect(); l.sort_by_cached_key(|t| t.title.to_lowercase()); p.book = (Some(sig), Arc::new(l)); }
+        let known: HashMap<PathBuf, Track> = if all { HashMap::new() } else { self.store.tracks.iter().filter(|(p, _)| p.parent().is_some_and(|d| d == Path::new(&at))).map(|(p, t)| (p.clone(), t.clone())).collect() }; let (tx, c, book, shelf) = (p.late.0.clone(), ctx.clone(), p.book.1.clone(), p.shelf.clone());
+        std::thread::spawn(move || {
+            let l: Vec<PathBuf> = roots.into_iter().map(|r| r.1).collect(); let mut dirs = vec![]; let songs = if all { book } else {
+                if inside(Path::new(&at), &l).is_none() { let _ = tx.send(("list", json!({ "k": k, "at": at, "from": 0, "total": 0, "dirs": [], "songs": [], "bad": true }))); c.request_repaint(); return; }
+                // La carpeta abierta se recuerda: pedir la página siguiente no vuelve a leer el disco.
+                let mut s = shelf.lock().unwrap(); if from == 0 && q.is_empty() || s.0 != Path::new(&at) { let (d, f) = library::list(Path::new(&at)); *s = (PathBuf::from(&at), d, Arc::new(f)); }
+                if from == 0 { let f = q.to_lowercase(); dirs = s.1.iter().map(|p| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p)).filter(|(n, _)| n.to_lowercase().contains(&f)).take(1000).map(|(n, p)| json!([n, p.to_string_lossy()])).collect(); } s.2.clone() };
+            let hit: Vec<&Track> = songs.iter().filter(|t| q.trim().is_empty() || library::matches(known.get(&t.path).unwrap_or(t), &q)).collect(); let page: Vec<Value> = hit.iter().skip(from).take(many).map(|t| known.get(&t.path).unwrap_or(t)).map(|t| json!({ "id": t.path.to_string_lossy(), "title": t.title, "artist": t.artist, "bpm": t.bpm, "key": t.key })).collect();
+            let _ = tx.send(("list", json!({ "k": k, "at": at, "from": from, "total": hit.len(), "dirs": dirs, "songs": page }))); c.request_repaint();
+        });
+    }
+    fn phone_sig(&self) -> (u64, usize, usize) { (self.x.heard, self.files.len(), self.store.tracks.len()) }
+    /// ¿Hay internet en la computadora? Solo hace falta para YouTube.
+    fn phone_net(&self, p: &Phone, ctx: &egui::Context) { let (tx, c) = (p.late.0.clone(), ctx.clone()); std::thread::spawn(move || { let _ = tx.send(("net", json!(crate::youtube::online()))); c.request_repaint(); }); }
     pub fn phone_tick(&mut self, ctx: &egui::Context) {
         let Some(mut p) = self.x.phone.take() else { return }; let ids = |m: &Value| m["id"].as_str().unwrap_or("").to_string();
         while let Ok(m) = p.rx.try_recv() { match m {
@@ -117,26 +149,33 @@ impl App {
             Msg::Cmd(l) => for m in l { let d = match m["n"].as_str() { Some("A") => Some(0), Some("B") => Some(1), _ => None }; let v = m["v"].as_f64().filter(|v| v.is_finite()); match (m["t"].as_str().unwrap_or(""), d, v) {
                 ("set", _, Some(v)) => self.set_ctl(&ids(&m), v as f32), ("down", ..) => { let id = ids(&m); self.press(&id, true); p.held.insert(id); } ("up", ..) => { let id = ids(&m); if p.held.remove(&id) { self.press(&id, false); } }
                 ("touch", Some(d), Some(v)) => { p.touched[d] = v != 0.0; self.jog_touch(d, v != 0.0); } ("jog", Some(d), Some(v)) => self.jog_turn(d, v.clamp(-2.0, 2.0), false),
-                ("load", Some(d), _) => if let Some(t) = self.known(Path::new(&ids(&m))) { if self.playing(d) { p.push("msg", json!(format!("El plato {} está sonando: páusalo antes de cargar", ["A", "B"][d])).to_string()); } else { self.load(d, t); } },
-                ("yt", ..) => if let Some(q) = m["q"].as_str().filter(|q| q.len() <= 500) { self.x.yt.query = q.to_string(); self.youtube_search(ctx); }
+                ("list", ..) => self.phone_list(&mut p, &m, ctx), ("net", ..) => { p.net = None; self.phone_net(&p, ctx); }
+                ("load", Some(d), _) => if let Some(t) = self.known(Path::new(&ids(&m))).or_else(|| { let l: Vec<PathBuf> = self.phone_roots().into_iter().map(|r| r.1).collect(); let q = PathBuf::from(ids(&m)); (library::is_audio(&q) && q.is_file() && inside(&q, &l).is_some()).then(|| library::track(&q)) }) { if self.playing(d) { p.push("msg", json!(format!("El plato {} está sonando: páusalo antes de cargar", ["A", "B"][d])).to_string()); } else { self.load(d, t); } },
+                ("yt", ..) => if let Some(q) = m["q"].as_str().filter(|q| q.len() <= 500) { self.phone_net(&p, ctx); self.x.yt.query = q.to_string(); self.youtube_search(ctx); }
                 ("ytload", Some(d), _) => { let id = ids(&m); if self.playing(d) { p.push("msg", json!(format!("El plato {} está sonando: páusalo antes de cargar", ["A", "B"][d])).to_string()); } else if let Some(v) = self.x.yt.rows.iter().find(|v| v.id == id).cloned() && (v.free || self.youtube_track(&v).is_some()) { let t = self.youtube_payload(&v); self.load(d, t); } }
                 _ => {} } }
         } }
         if p.checked.elapsed() > Duration::from_secs(3) { p.address(); }
+        while let Ok((t, v)) = p.late.1.try_recv() { if t == "net" { p.net = v.as_bool(); } else { p.push(t, v.to_string()); } }
         if p.n > 0 {
-            if p.sent.elapsed() >= Duration::from_millis(95) { p.sent = Instant::now(); p.push("state", self.phone_state().to_string()); let y = self.phone_youtube(); if y != p.yt { p.push("yt", y.clone()); p.yt = y; } }
-            let sig = (self.x.rev, self.files.len()); if p.lib.0 != Some(sig) && p.lib.1.elapsed() > Duration::from_secs(1) { p.lib = (Some(sig), Instant::now()); let mut seen = HashSet::new(); let mut l: Vec<&Track> = self.store.tracks.values().chain(&self.files).filter(|t| !t.bad && seen.insert(&t.path)).collect(); l.sort_by_key(|t| t.title.to_lowercase()); p.push("lib", json!(l.iter().map(|t| json!({ "id": t.path.to_string_lossy(), "title": t.title, "artist": t.artist, "bpm": t.bpm, "key": t.key })).collect::<Vec<_>>()).to_string()); }
+            for d in 0..2 { let k = &self.decks[d]; let w = k.wave.as_ref().filter(|_| k.track.is_some()); let id = w.map_or(0, |w| Arc::as_ptr(w) as usize); if p.waves[d] != id { p.waves[d] = id; p.push(["waveA", "waveB"][d], wave_event(w.map(|w| &**w), self.sr)); } }
+            if p.sent.elapsed() >= Duration::from_millis(95) { p.sent = Instant::now(); p.push("state", self.phone_state().to_string()); let y = self.phone_youtube(p.net); if y != p.yt { p.push("yt", y.clone()); p.yt = y; } }
+            // Solo un aviso de que hay cambios; las canciones se piden por páginas.
+            let sig = self.phone_sig(); if p.lib.0 != Some(sig) && p.lib.1.elapsed() > Duration::from_secs(2) { p.lib = (Some(sig), Instant::now()); p.push("lib", json!(sig.2).to_string()); }
             ctx.request_repaint_after(Duration::from_millis(100));
         } self.x.phone = Some(p);
     }
+    /// Lo que falta para que suene la canción pedida.
+    fn phone_wait(&self, d: usize) -> String { if let Some(j) = self.x.yt.jobs.values().find(|j| matches!(j.to, To::Deck(k, _) if k == d)) { return format!("Bajando {:.0} %", j.part() * 100.0); } if self.decks[d].loading { "Cargando…".into() } else { String::new() } }
     fn phone_state(&self) -> Value {
-        let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()); let mut on = vec![]; let mut v = serde_json::Map::new(); let mut decks = serde_json::Map::new();
+        let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()); let skin = [pal().bg, pal().panel, pal().well, pal().line, pal().ink, pal().dim, pal().hot].map(hex); let mut on = vec![]; let mut v = serde_json::Map::new(); let mut decks = serde_json::Map::new();
         for (d, n) in ["A", "B"].iter().enumerate() {
             for k in ["play", "cue", "sync", "pfl", "fx", "loop1", "loop4", "loop8", "hc1", "hc2", "hc3", "hc4", "hc5", "hc6", "hc7", "hc8"] { let id = format!("{n}.{k}"); if self.lit(&id) { on.push(id); } }
             for k in ["high", "mid", "low", "filter", "vol"] { let id = format!("{n}.{k}"); v.insert(id.clone(), json!(self.ctl(&id))); } v.insert(format!("{n}.pitch"), json!(self.pitch_now(d)));
-            let t = self.decks[d].track.as_ref(); decks.insert(n.to_string(), json!({ "title": t.map_or("", |t| &t.title), "artist": t.map_or("", |t| &t.artist), "bpm": t.map_or(0.0, |t| t.bpm * self.sh.deck[d].rate.get()), "pos": if t.is_some() { self.pos(d) / self.sr } else { 0.0 }, "dur": if t.is_some() { self.decks[d].n / self.sr } else { 0.0 } }));
+            let t = self.decks[d].track.as_ref(); decks.insert(n.to_string(), json!({ "title": t.map_or("", |t| &t.title), "artist": t.map_or("", |t| &t.artist), "bpm": t.map_or(0.0, |t| t.bpm * self.sh.deck[d].rate.get()), "pos": if t.is_some() { self.pos(d) / self.sr } else { 0.0 }, "dur": if t.is_some() { self.decks[d].n / self.sr } else { 0.0 },
+                "rate": self.sh.deck[d].v.get(), "first": t.map_or(0.0, |t| t.first), "beat": t.map_or(0.0, |t| if t.bpm > 0.0 { 60.0 / t.bpm } else { 0.0 }), "key": t.map_or("", |t| &t.key), "level": (self.sh.deck[d].level.get().clamp(0.0, 1.0) * 50.0).round() / 50.0, "tones": self.tones(d).map(hex), "cues": t.map_or(vec![], |t| t.cues.iter().enumerate().filter_map(|(i, c)| c.map(|c| json!([c, hex(CUES[i])]))).collect()), "wait": self.phone_wait(d) }));
         } for k in ["xfader", "sampvol"] { v.insert(k.into(), json!(self.ctl(k))); }
-        json!({ "d": decks, "col": { "A": hex(pal().col[0]), "B": hex(pal().col[1]) }, "pads": PACKS[self.store.pack % 3].2, "v": v, "on": on })
+        json!({ "d": decks, "ui": skin, "wide": WIDE, "style": self.store.wave % 3, "bank": self.bank_name(), "col": { "A": hex(pal().col[0]), "B": hex(pal().col[1]) }, "pads": (0..8).map(|i| self.pad_name(i)).collect::<Vec<_>>(), "v": v, "on": on })
     }
     pub fn phone_tab(&mut self, ui: &mut Ui) {
         
@@ -161,6 +200,12 @@ impl App {
 #[cfg(test)]
 mod wall_tests {
     use super::*;
+    #[test]
+    fn el_telefono_no_sale_de_sus_carpetas() {
+        let d = std::env::temp_dir().join(format!("404hz-dir-{}", std::process::id())); for x in ["musica/rock", "musica/.oculta", "fuera"] { std::fs::create_dir_all(d.join(x)).unwrap(); } let l = [d.join("musica")];
+        assert!(inside(&d.join("musica"), &l).is_some() && inside(&d.join("musica/rock"), &l).is_some()); for x in ["fuera", "musica/../fuera", "musica/.oculta", "", "no-existe"] { assert!(inside(&d.join(x), &l).is_none(), "{x}"); }
+        #[cfg(unix)] { std::os::unix::fs::symlink(d.join("fuera"), d.join("musica/atajo")).unwrap(); assert!(inside(&d.join("musica/atajo"), &l).is_none()); } std::fs::remove_dir_all(d).unwrap(); assert_eq!([b64(b"404"), b64(b"40"), b64(b"4")], ["NDA0", "NDA=", "NA=="]);
+    }
     #[test]
     fn reconoce_el_permiso() {
         let d = std::env::temp_dir().join(format!("404hz-ufw-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let put = |f: &str, t: &str| std::fs::write(d.join(f), t).unwrap();

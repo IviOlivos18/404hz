@@ -12,7 +12,8 @@ fn unkey(k: &str) -> (u8, u8) { (u8::from_str_radix(&k[..2], 16).unwrap_or(0), u
 pub struct Own { pub map: Map, pub inv: Vec<String>, pub enc: HashMap<String, i32>, pub ticks: Option<f64>, /// Botones Vinyl y Mode, y Loops o Efectos en cada plato, tal como se dejaron.
     pub vinyl: bool, pub mode: bool, pub fx: [bool; 2] }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Ev { Set(String, f32), Down(String), Up(String), Browse(i32), Touch(usize, bool), Load(usize), Jog(usize, f64, bool), Vinyl(usize, f64, bool), Act(usize, String, i32), Learned(String), Starts, Status(String), Saved, Here(String), Gone(String) }
+pub enum Ev { Set(String, f32), Down(String), Up(String), Browse(i32), Touch(usize, bool), Load(usize), Jog(usize, f64, bool), Vinyl(usize, f64, bool), Act(usize, String, i32), Learned(String), Starts, Status(String), Saved, Here(String), Gone(String), /// Sin perfil ni mapa: hay que enseñarle.
+    New(String) }
 #[derive(Default)]
 struct Dev { name: String, map: Map, inv: HashSet<String>, enc: Option<i32>, uenc: HashMap<String, i32>, ticks: f64, studio: bool, hi: HashMap<String, u8>, lsb: HashSet<String>, auto: HashMap<String, Vec<u8>>, taken: HashMap<String, (f32, f32)>, lit: HashMap<String, u8>, vinyl: bool, mode: bool, fx: [bool; 2] }
 /// Aprendizaje: `id` es el control de pantalla que espera un mando.
@@ -112,10 +113,11 @@ impl Midi {
         for i in (0..self.links.len()).rev() { if !ports.iter().any(|p| p.0 == self.links[i].port) { self.links.remove(i); let n = self.devs.remove(i).name; ev.push(Ev::Status(format!("{n} desconectado"))); ev.push(Ev::Gone(n)); } }
         for (id, full) in ports { if self.links.iter().any(|l| l.port == id) { continue; }
             // ALSA añade «cliente:puerto 20:0» al nombre: se queda lo estable.
-            let name = full.split(':').next().unwrap_or(&full).trim().to_string(); let inp = new()?; let Some(port) = inp.find_port_by_id(&id) else { continue }; let (tx, wake, me) = (self.tx.clone(), self.wake.clone(), id.clone());
+            let name = full.split(':').next().unwrap_or(&full).trim().to_string(); let mut log = None; let inp = new()?; let Some(port) = inp.find_port_by_id(&id) else { continue }; let (tx, wake, me) = (self.tx.clone(), self.wake.clone(), id.clone());
             let c = match inp.connect(&port, "404 Hz", move |_, m, _| { let _ = tx.send((me.clone(), m.to_vec())); wake(); }, ()) { Ok(c) => c, Err(e) => { ev.push(Ev::Status(format!("{name}: {e}"))); continue; } };
             let out = MidiOutput::new("404 Hz").ok().and_then(|o| { let p = o.ports().into_iter().find(|p| o.port_name(p).is_ok_and(|n| n == full || n.split(':').next().map(str::trim) == Some(&name)))?; o.connect(&p, "404 Hz luces").ok() });
-            let known = profile(&name).is_some() || self.saved.get(&name).is_some_and(|o| o.map.len() > 8); ev.push(Ev::Status(if known { format!("{name} conectado, perfil listo") } else { format!("{name} conectado. Abre Configuración › Controlador y usa el asistente") }));
+            if profile(&name).is_none() && self.saved.get(&name).is_none_or(|o| o.map.is_empty()) && let Some(o) = installed(&name) { let n = o.map.len(); self.install(&name, o); ev.push(Ev::Saved); log = Some(n); }
+            let known = profile(&name).is_some() || self.saved.get(&name).is_some_and(|o| o.map.len() > 8); if !known { ev.push(Ev::New(name.clone())); } ev.push(Ev::Status(if let Some(n) = log { format!("{name} listo: {n} mandos, con el mapa de Mixxx de esta computadora") } else if known { format!("{name} conectado, perfil listo") } else { format!("{name} conectado. Abre Configuración › Controlador y usa el asistente") }));
             let d = Dev::new(name.clone(), self.saved.get(&name)); if d.studio { ev.push(Ev::Starts); } ev.push(Ev::Here(name)); self.devs.push(d); self.links.push(Link { port: id, _in: c, out });
         } Ok(())
     }
@@ -152,6 +154,24 @@ impl Midi {
     pub fn install(&mut self, name: &str, o: Own) -> usize { let n = o.map.len(); let u = self.saved.entry(name.into()).or_default(); u.map.extend(o.map); u.enc.extend(o.enc); for i in o.inv { if !u.inv.contains(&i) { u.inv.push(i); } } if o.ticks.is_some() { u.ticks = o.ticks; } self.refresh(); n }
 }
 
+/// Dónde deja Mixxx sus mapas en cada sistema; primero los del usuario.
+fn map_dirs() -> Vec<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("HZ404_MAPAS") { return vec![d.into()]; } let mut v = vec![]; if let Some(h) = dirs::home_dir() { v.push(h.join(".mixxx/controllers")); v.push(h.join("Library/Containers/org.mixxx.mixxx/Data/Library/Application Support/Mixxx/controllers")); v.push(h.join(".var/app/org.mixxx.Mixxx/.mixxx/controllers")); } if let Some(l) = dirs::data_local_dir() { v.push(l.join("Mixxx/controllers")); }
+    for p in ["/usr/share/mixxx/controllers", "/usr/local/share/mixxx/controllers", "/var/lib/flatpak/app/org.mixxx.Mixxx/current/active/files/share/mixxx/controllers", "/Applications/Mixxx.app/Contents/Resources/controllers", "C:\\Program Files\\Mixxx\\controllers"] { v.push(p.into()); } v
+}
+/// ¿Hablan del mismo aparato? Compara sin espacios ni adornos y devuelve cuántas letras coinciden.
+fn alike(dev: &str, map: &str) -> usize {
+    let flat = |s: &str| { let mut s = s.to_lowercase(); for w in ["midi 1", "midi", "scripts", "usb"] { s = s.replace(w, ""); } s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>() }; let (a, b) = (flat(dev), flat(map)); let (s, l) = if a.len() < b.len() { (&a, &b) } else { (&b, &a) };
+    // Un nombre corto o sin número («Hercules», «MixTrack») sirve para demasiados modelos: solo vale si es idéntico.
+    let Some(i) = l.find(s.as_str()) else { return 0 }; let number = |s: &str| s.bytes().any(|b| b.is_ascii_digit()); let cut = s.as_bytes().last().is_some_and(u8::is_ascii_digit) && l.as_bytes().get(i + s.len()).is_some_and(u8::is_ascii_alphanumeric); if s.is_empty() || a != b && (s.len() < 5 || !number(s) || cut) { 0 } else { s.len() + (a == b) as usize * 100 }
+}
+/// Mapa de Mixxx ya instalado en esta computadora para un controlador sin perfil propio.
+fn installed(dev: &str) -> Option<Own> {
+    let mut best: Vec<(usize, Own)> = vec![]; for d in map_dirs() { for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        let n = f.file_name().to_string_lossy().into_owned(); let Some(stem) = n.strip_suffix(".midi.xml") else { continue }; let Ok(b) = std::fs::read(f.path()) else { continue }; let x = String::from_utf8_lossy(&b); let part = |a: &str, z: &str| x.split_once(a).and_then(|(_, r)| r.split_once(z)).map_or("", |(v, _)| v);
+        let k = [stem, part("<name>", "</name>"), part("<controller id=\"", "\"")].iter().map(|s| alike(dev, s)).max().unwrap_or(0); if k > 0 && best.iter().all(|b| b.0 < k) && let Ok(o) = parse_mixxx(&x) && o.map.len() > 8 { best.push((k, o)); }
+    } } best.pop().map(|b| b.1)
+}
 /// Lee un mapa .midi.xml de Mixxx y se queda con los mandos que existen aquí.
 pub fn parse_mixxx(xml: &str) -> Result<Own, String> {
     let opt = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }; let doc = roxmltree::Document::parse_with_options(xml, opt).map_err(|e| format!("no es un mapa válido: {e}"))?; let mut o = Own::default(); let mut used = HashSet::new(); let mut pads: [Vec<(u8, u8)>; 2] = Default::default();
@@ -199,6 +219,10 @@ mod tests {
     #[test] fn studio_2a_remembers_its_buttons() {
         let mut m = rig("CMD Studio 2a"); assert!(play(&mut m, &[[0x93, 0x22, 127]], 0.5).contains(&Ev::Saved)); play(&mut m, &[[0x93, 0x39, 127]], 0.5); let own = m.saved.clone(); let mut n = rig("CMD Studio 2a"); n.restore(own); assert!(n.devs[0].vinyl && n.devs[0].fx == [false, true]);
         assert_eq!(play(&mut n, &[[0xb3, 0x33, 65]], 0.5), [Ev::Vinyl(1, 1.0 / 128.0, true)]);
+    }
+    #[test] fn encuentra_el_mapa_de_cada_modelo() {
+        for (d, m, ok) in [("DDJ-SB2 MIDI 1", "Pioneer DDJ-SB2", true), ("DDJ-SB", "Pioneer DDJ-SB2", false), ("DDJ-SB3", "Pioneer DDJ-SB2", false), ("DDJ-SX2", "DDJ-SX", false), ("DDJ-1000", "DDJ-100", false), ("Reloop Beatmix 2", "Reloop", false), ("Numark Mixtrack Pro 3", "Numark-Mixtrack-Pro-3", true), ("DJControl Inpulse 500", "DJControl Inpulse 500", true), ("MixTrack", "MixTrack", true), ("Teclado", "MIDI", false)] { assert_eq!(alike(d, m) > 0, ok, "{d} / {m}"); }
+        if std::path::Path::new("/usr/share/mixxx/controllers/Pioneer-DDJ-SB2.midi.xml").exists() { let o = installed("DDJ-SB2").unwrap(); assert!(o.map.values().any(|v| v == "xfader") && o.map.values().any(|v| v == "A.vol"), "{}", o.map.len()); assert!(installed("Aparato Raro 77").is_none()); }
     }
     #[test] fn learns_an_unknown_device() {
         let mut m = rig("Mesa rara"); m.pick("A.play", true); assert!(play(&mut m, &[[0x91, 5, 127]], 0.5).contains(&Ev::Learned("A.play".into()))); m.pick("xfader", true); assert!(play(&mut m, &[[0xb0, 7, 10], [0xb0, 7, 12], [0xb0, 7, 30], [0xb0, 7, 60]], 0.5).contains(&Ev::Learned("xfader".into())));

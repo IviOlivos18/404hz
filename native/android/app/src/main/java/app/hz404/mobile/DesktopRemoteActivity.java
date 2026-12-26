@@ -66,7 +66,9 @@ public final class DesktopRemoteActivity extends Activity {
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
-        if (remote != null) showPairing(memory().getString("enlace", ""), null);
+        // La ventana abierta se cierra primero, como en cualquier app.
+        if (remote != null && remote.canGoBack()) remote.goBack();
+        else if (remote != null) showPairing(memory().getString("enlace", ""), null);
         else super.onBackPressed();
     }
 
@@ -277,11 +279,13 @@ public final class DesktopRemoteActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                boolean session = "http".equals(uri.getScheme()) && address.getPort() == uri.getPort()
-                    && address.getHost().equals(uri.getHost())
-                    && address.getEncodedQuery().equals(uri.getEncodedQuery());
+                boolean computer = "http".equals(uri.getScheme()) && address.getPort() == uri.getPort()
+                    && address.getHost().equals(uri.getHost());
                 String path = uri.getEncodedPath();
+                boolean session = computer && address.getEncodedQuery().equals(uri.getEncodedQuery());
                 String method = request.getMethod();
+                if (computer && "GET".equals(method) && "/letra".equals(path)
+                    && address.getQueryParameter("k").equals(uri.getQueryParameter("k"))) return null;
                 if (session && (("GET".equals(method) && ("/".equals(path) || "/events".equals(path)))
                         || ("POST".equals(method) && "/cmd".equals(path)))) {
                     return null;

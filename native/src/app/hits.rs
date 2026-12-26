@@ -22,7 +22,7 @@ impl App {
     pub fn tones(&self, d: usize) -> [Color32; 3] { let col = pal().col[d]; match self.store.wave % 3 { 1 => [0, 1, 2].map(|i| self.band_color(i)), 2 => [col; 3], _ => [mix(col, Color32::BLACK, 0.45), col, mix(col, Color32::WHITE, 0.78)] } }
     /// Tres filas finas sobre la onda, una por banda.
     pub fn marks(&self, m: &mut Mesh, d: usize, lane: Rect, from: f64, to: f64, at: &dyn Fn(f64) -> f32) {
-        if self.store.no_marks { return; } let hop = HOP as f64; for (i, l) in self.decks[d].hits.iter().enumerate() { let c = self.band_color(i); let y = lane.top() + 3.0 + (2 - i) as f32 * 5.0; let a = l.partition_point(|h| (*h as f64) * hop < from); for h in l[a..].iter().take_while(|h| (**h as f64) * hop < to) { m.add_colored_rect(r(at(*h as f64 * hop) - 0.5, y, 3.0, 4.0), c); } }
+        if self.store.no_marks { return; } let hop = HOP as f64; for (i, l) in self.decks[d].hits.iter().enumerate() { let c = self.band_color(i); let y = lane.top() + 13.0 + (2 - i) as f32 * 5.0; let a = l.partition_point(|h| (*h as f64) * hop < from); for h in l[a..].iter().take_while(|h| (**h as f64) * hop < to) { m.add_colored_rect(r(at((*h as f64 + 0.5) * hop) - 1.5, y, 3.0, 4.0), c); } }
     }
 }
 #[cfg(test)]

@@ -805,13 +805,13 @@ impl Mobile {
                 pal().col[0], !self.youtube.busy).clicked() { self.youtube_search(&ctx); }
         });
         let field = ui.add_sized([ui.available_width(), TARGET],
-            egui::TextEdit::singleline(&mut self.youtube.query).hint_text("Título o enlace de YouTube"));
+            egui::TextEdit::singleline(&mut self.youtube.query).hint_text("Canción, video musical o enlace"));
         if !self.youtube.busy && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             self.youtube_search(ui.ctx());
         }
         #[cfg(target_os = "android")]
         if self.youtube.rows.is_empty() && !self.youtube.busy {
-            ui.weak("Busca y carga canciones con licencia Creative Commons sin salir de la app.");
+            ui.weak("Busca videos musicales y carga canciones con licencia Creative Commons sin salir de la app.");
         }
         if !self.youtube.note.is_empty() { ui.weak(&self.youtube.note); }
         if !self.youtube.rows.is_empty() {

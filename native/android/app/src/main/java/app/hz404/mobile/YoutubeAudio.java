@@ -8,7 +8,6 @@ import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.HashSet;
@@ -21,7 +20,6 @@ import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 import org.schabi.newpipe.extractor.MediaFormat;
 import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.ServiceList;
@@ -29,21 +27,23 @@ import org.schabi.newpipe.extractor.downloader.Downloader;
 import org.schabi.newpipe.extractor.downloader.Request;
 import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
+import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler;
 import org.schabi.newpipe.extractor.localization.Localization;
+import org.schabi.newpipe.extractor.search.SearchInfo;
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.DeliveryMethod;
+import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
 
-/** Busca y baja música de YouTube, solo la publicada con licencia Creative Commons. */
+/** Busca videos musicales y baja música de YouTube, solo la publicada con licencia Creative Commons. */
 final class YoutubeAudio {
     /** Un plato guarda la canción entera en memoria. */
     static final int LONGEST = 15 * 60;
     private static final long LARGEST = 40L << 20;
     private static final int CHUNK = 1 << 20;
     private static final String AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0";
-    private static final Pattern DATA = Pattern.compile("ytInitialData\\s*=\\s*(?=\\{)");
-    /** Filtros de YouTube: Creative Commons de 4 a 20 minutos y de menos de 4. */
-    private static final String[] FILTERS = {"EgQYAzAB", "EgQYATAB"};
+    private static final Pattern VIDEO_ID = Pattern.compile("(?:v=|youtu\\.be/)([A-Za-z0-9_-]{11})");
     private static boolean ready;
 
     /** Un fallo que se puede enseñar tal cual a la persona. */
@@ -63,64 +63,31 @@ final class YoutubeAudio {
         }
     }
 
-    /** Resultados que se pueden cargar: [{id,title,channel,dur}]. */
+    /** Resultados de la categoría Videos musicales: [{id,title,channel,dur}]. */
     static String search(String query) throws IOException, JSONException {
+        prepare();
         JSONArray found = new JSONArray();
         Set<String> seen = new HashSet<>();
-        IOException failure = null;
-        for (String filter : FILTERS) {
-            try {
-                String page = text("https://www.youtube.com/results?hl=es&search_query="
-                    + URLEncoder.encode(query, "UTF-8") + "&sp=" + filter);
-                Matcher start = DATA.matcher(page);
-                if (!start.find()) throw new Problem("YouTube no dio resultados legibles. Inténtalo más tarde.");
-                collect(new JSONTokener(page.substring(start.end())).nextValue(), found, seen);
-            } catch (IOException error) {
-                failure = error;
+        try {
+            SearchQueryHandler search = ServiceList.YouTube.getSearchQHFactory().fromQuery(
+                query, List.of(YoutubeSearchQueryHandlerFactory.MUSIC_VIDEOS), null);
+            SearchInfo results = SearchInfo.getInfo(ServiceList.YouTube, search);
+            for (var item : results.getRelatedItems()) {
+                if (!(item instanceof StreamInfoItem)) continue;
+                StreamInfoItem video = (StreamInfoItem) item;
+                int duration = (int) video.getDuration();
+                String url = video.getUrl();
+                Matcher id = VIDEO_ID.matcher(url);
+                if (duration <= 0 || duration > LONGEST || !id.find() || !seen.add(id.group(1))) continue;
+                found.put(new JSONObject().put("id", id.group(1)).put("title", video.getName())
+                    .put("channel", video.getUploaderName()).put("dur", duration));
             }
+        } catch (IOException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new Problem("No pude buscar videos musicales en YouTube. Inténtalo más tarde.");
         }
-        if (found.length() == 0 && failure != null) throw failure;
         return found.toString();
-    }
-
-    private static void collect(Object node, JSONArray found, Set<String> seen) throws JSONException {
-        if (node instanceof JSONArray) {
-            JSONArray list = (JSONArray) node;
-            for (int i = 0; i < list.length(); i++) collect(list.get(i), found, seen);
-        } else if (node instanceof JSONObject) {
-            JSONObject object = (JSONObject) node;
-            JSONObject video = object.optJSONObject("videoRenderer");
-            if (video != null) {
-                String id = video.optString("videoId");
-                int seconds = seconds(label(video.optJSONObject("lengthText")));
-                if (id.matches("[A-Za-z0-9_-]{11}") && seconds > 0 && seconds <= LONGEST && seen.add(id)) {
-                    found.put(new JSONObject().put("id", id).put("title", label(video.optJSONObject("title")))
-                        .put("channel", label(video.optJSONObject("ownerText"))).put("dur", seconds));
-                }
-                return;
-            }
-            JSONArray names = object.names();
-            if (names != null) for (int i = 0; i < names.length(); i++) collect(object.get(names.getString(i)), found, seen);
-        }
-    }
-
-    private static String label(JSONObject text) {
-        if (text == null) return "";
-        JSONArray runs = text.optJSONArray("runs");
-        if (runs == null) return text.optString("simpleText");
-        StringBuilder all = new StringBuilder();
-        for (int i = 0; i < runs.length(); i++) {
-            JSONObject run = runs.optJSONObject(i);
-            if (run != null) all.append(run.optString("text"));
-        }
-        return all.toString();
-    }
-
-    static int seconds(String clock) {
-        int total = 0;
-        if (!clock.matches("\\d{1,3}(:\\d{2}){1,2}")) return 0;
-        for (String part : clock.split(":")) total = total * 60 + Integer.parseInt(part);
-        return total;
     }
 
     /** Baja el audio a la carpeta y devuelve {path,title,artist}. */
@@ -208,18 +175,6 @@ final class YoutubeAudio {
         connection.setReadTimeout(20_000);
         connection.setRequestProperty("User-Agent", AGENT);
         return connection;
-    }
-
-    private static String text(String url) throws IOException {
-        HttpURLConnection connection = open(url);
-        // Sin esto, en Europa responde la página del aviso de cookies.
-        connection.setRequestProperty("Cookie", "SOCS=CAE=");
-        try {
-            if (connection.getResponseCode() != 200) throw new Problem("YouTube respondió con un error " + connection.getResponseCode() + ".");
-            return new String(all(connection.getInputStream()), StandardCharsets.UTF_8);
-        } finally {
-            connection.disconnect();
-        }
     }
 
     private static byte[] all(InputStream source) throws IOException {

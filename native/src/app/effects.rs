@@ -14,7 +14,7 @@ impl App {
     /// Combinaciones de sonido que se pueden poner en un plato.
     pub fn sound_combos(&self) -> Vec<(String, Vec<(FxKind, f32)>)> { COMBOS.iter().filter(|c| self.store.got.contains(&format!("sfx.{}", c.0))).map(|c| (c.0.to_string(), c.2.to_vec())).chain(self.store.own_fx.iter().filter(|o| o.sound).map(|o| (o.name.clone(), o.audio.clone()))).collect() }
     /// Pone una combinación en los tres huecos del plato.
-    pub fn put_combo(&mut self, d: usize, l: &[(FxKind, f32)]) { for i in 0..3 { let mut f = self.slot(d, i); match l.get(i) { Some((k, a)) => (f.kind, f.amt, f.on) = (*k, *a, true), None => f.on = false } self.set_slot(d, i, f); } }
+    pub fn put_combo(&mut self, d: usize, l: &[(FxKind, f32)], on: bool) { for i in 0..3 { let mut f = self.slot(d, i); match l.get(i) { Some((k, a)) => (f.kind, f.amt, f.on) = (*k, *a, on), None => f.on = false } self.set_slot(d, i, f); } }
     /// Un archivo con el cuerpo de un efecto en GLSL. Se prueba en la tarjeta gráfica antes de guardarlo.
     pub fn fx_file(&mut self, p: &Path) {
         let body = match std::fs::metadata(p).and_then(|m| if m.len() > 20_000 { Err(std::io::Error::other("es demasiado grande")) } else { std::fs::read_to_string(p) }) { Ok(b) => b, Err(e) => { self.status = format!("No se pudo leer el efecto: {e}"); return; } };
@@ -24,6 +24,10 @@ impl App {
     fn free_name(&self, n: String) -> String { if screen::effect(&n).is_some() || COMBOS.iter().any(|c| c.0 == n) { format!("{n} mío") } else { n } }
     pub fn effects_tab(&mut self, ui: &mut Ui) {
         let all = self.video_effects(); let mut save = None;
+        let chip = |ui: &mut Ui, n: &str, on: bool| ui.add(egui::Button::new(egui::RichText::new(n).size(11.0).color(if on { pal().well } else { pal().ink })).fill(if on { pal().hot } else { mix(pal().panel, pal().ink, 0.10) }).min_size(vec2(0.0, 24.0))).clicked();
+        group(ui, "Visual", |ui| { ui.horizontal_top(|ui| { self.video_preview(ui, 248.0); ui.add_space(8.0); ui.vertical(|ui| { ui.set_width(ui.available_width()); ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(5.0, 5.0); if chip(ui, "Ninguno", self.store.visual.is_empty()) { self.use_visual(""); } for n in self.visuals() { if chip(ui, n, self.store.visual == n) { self.use_visual(n); } } }); ui.add_space(4.0); if ui.checkbox(&mut self.store.over, "También encima de los vídeos").changed() { self.touch(); } }); });
+            ui.add_space(4.0); ui.weak("Dibuja la canción cuando no trae vídeo. Se ve uno a la vez."); });
+        group(ui, "Efectos de imagen", |ui| { ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(5.0, 5.0); for n in &all { if chip(ui, n, self.fx_on(n)) { self.use_fx(n); } } }); ui.add_space(4.0); ui.weak("Transforman lo que se ve. Pulsa para poner o quitar; caben tres a la vez."); });
         group(ui, "Crear un efecto", |ui| {
             let m = &mut self.x.maker; ui.horizontal(|ui| { ui.selectable_value(&mut m.sound, false, "Vídeo"); ui.selectable_value(&mut m.sound, true, "Sonido"); ui.add_space(10.0); ui.add(egui::TextEdit::singleline(&mut m.name).hint_text("Nombre del efecto").char_limit(24).desired_width(220.0).margin(vec2(8.0, 6.0))); }); ui.add_space(4.0); ui.weak("Une hasta tres efectos y elige la fuerza de cada uno."); ui.add_space(2.0);
             for i in 0..3 { ui.horizontal(|ui| {
@@ -38,7 +42,7 @@ impl App {
             if self.store.own_fx.is_empty() { ui.weak("Aquí saldrán los que crees o traigas de un archivo."); }
             for (i, o) in self.store.own_fx.iter().enumerate() { ui.horizontal(|ui| { ui.strong(&o.name); ui.weak(if o.sound { "Sonido · ".to_string() + &o.audio.iter().map(|a| a.0.name()).collect::<Vec<_>>().join(" + ") } else if !o.glsl.is_empty() { "Vídeo · de un archivo".into() } else { "Vídeo · ".to_string() + &o.video.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(" + ") }); ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| if ui.button("Quitar").clicked() { gone = Some(i); }); }); }
         });
-        if let Some(i) = gone { let o = self.store.own_fx.remove(i); if !o.sound { for f in &mut self.x.v.fx { if f.0.as_ref() == Some(&o.name) { f.0 = None; } } } self.touch(); }
+        if let Some(i) = gone { let o = self.store.own_fx.remove(i); if !o.sound { self.drop_fx(&o.name); } self.touch(); }
         ui.horizontal(|ui| { if ui.button("Añadir desde un archivo…").on_hover_text("Un efecto de vídeo en GLSL, en un archivo .glsl o .txt").clicked() { let c = ui.ctx().clone(); self.pick(Pick::Effect, &c); } if ui.button("Ver más en la Tienda").clicked() { self.x.tab = 5; } });
         ui.add_space(6.0); ui.weak("Los de vídeo salen en Mezclador, Vídeo. Los de sonido, en el menú de efectos de cada plato.");
     }

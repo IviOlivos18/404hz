@@ -189,7 +189,7 @@ pub fn parse_rows(text: &str) -> Result<Vec<Video>, String> {
 }
 
 #[cfg(not(target_os = "android"))]
-pub use desktop::{look_up, search_with_ytdlp, Job};
+pub use desktop::{look_up, online, search_with_ytdlp, Job};
 #[cfg(not(target_os = "android"))]
 mod desktop {
     //! Búsqueda y descarga con yt-dlp.
@@ -209,6 +209,10 @@ mod desktop {
     /// Sin emojis: la letra de la app no los tiene.
     fn readable(s: &str) -> String { s.chars().filter(|c| !matches!(*c as u32, 0x1F000.. | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0xFE00..=0xFE0F | 0x200B..=0x200F)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ") }
 
+    const OFFLINE: &str = "Sin internet. YouTube lo necesita; la música de tu computadora sigue funcionando.";
+    /// ¿Se llega a YouTube desde este equipo?
+    pub fn online() -> bool { use std::net::ToSocketAddrs; let host = std::env::var("HZ404_NET").unwrap_or_else(|_| "www.youtube.com:443".into()); host.to_socket_addrs().is_ok_and(|mut l| l.any(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok())) }
+
     fn tool() -> Command {
         #[allow(unused_mut)] let mut c = Command::new(std::env::var_os("HZ404_YTDLP").unwrap_or_else(|| "yt-dlp".into()));
         #[cfg(windows)] std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
@@ -216,18 +220,26 @@ mod desktop {
     }
     fn list(input: &str, n: &str, free: bool) -> Result<Vec<Video>, String> {
         let out = tool().args(["--simulate", "--flat-playlist", "--playlist-end", n, "-J", "--", input]).output().map_err(|_| MISSING.to_owned())?;
-        if !out.status.success() { return Err("YouTube no respondió. Revisa tu conexión e inténtalo de nuevo.".into()); }
+        if !out.status.success() { return Err(if online() { "YouTube no respondió. Inténtalo de nuevo en un momento." } else { OFFLINE }.into()); }
         let page: Page = serde_json::from_slice(&out.stdout).map_err(|_| "YouTube devolvió resultados que no se pueden leer.".to_owned())?;
         Ok(page.entries.into_iter().flatten().filter(|v| valid_id(&v.id)).map(|v| v.video(free)).collect())
     }
-    /// Primero lo que se puede arrastrar sin más, después el resto.
+    /// Combina búsquedas orientadas a música y ordena primero videos musicales claros.
     pub fn search_with_ytdlp(query: &str, _: &str) -> Result<Vec<Video>, String> {
-        // Filtros de YouTube: Creative Commons de 4 a 20 minutos y de menos de 4. Sin ellos casi todo son sesiones de horas.
-        let page = |sp: &str| { let mut url = Url::parse("https://www.youtube.com/results").expect("URL fija"); url.query_pairs_mut().append_pair("search_query", query).append_pair("sp", sp); url }; let (mid, short) = (page("EgQYAzAB"), page("EgQYATAB"));
-        let (free, all) = std::thread::scope(|s| { let a = s.spawn(|| list(mid.as_str(), "15", true)); let c = s.spawn(|| list(short.as_str(), "10", true)); /* Temas que publican las discográficas: título, artista y duración limpios. */ let b = list(&format!("ytsearch15:{query} \"Provided to YouTube\""), "15", false); let fail = |_| Err("La búsqueda falló.".to_owned()); let (a, c) = (a.join().unwrap_or_else(fail), c.join().unwrap_or_else(fail)); (match (a, c) { (Ok(mut a), Ok(c)) => { a.extend(c); Ok(a) } (Ok(v), _) | (_, Ok(v)) => Ok(v), (e, _) => e }, b) });
-        if free.is_err() && all.is_err() { return free; }
-        let mut rows: Vec<Video> = free.unwrap_or_default().into_iter().filter(is_song).collect();
-        for v in all.unwrap_or_default() { if is_song(&v) && !rows.iter().any(|r| r.id == v.id) { rows.push(v); } } Ok(rows)
+        let searches = [
+            format!("ytsearch15:{query} official music video"),
+            format!("ytsearch15:{query} official audio"),
+            format!("ytsearch15:{query} \"Provided to YouTube\""),
+            format!("ytsearch15:{query} lyrics"),
+            format!("ytsearch15:{query}"),
+        ];
+        // Creative Commons, de 4 a 20 minutos y de menos de 4: son las que se pueden poner en un plato sin más, y van delante.
+        let page = |sp: &str| { let mut url = Url::parse("https://www.youtube.com/results").expect("URL fija"); url.query_pairs_mut().append_pair("search_query", query).append_pair("sp", sp); url.to_string() }; let open = [page("EgQYAzAB"), page("EgQYATAB")];
+        let results: Vec<_> = std::thread::scope(|scope| { let jobs: Vec<_> = open.iter().map(|u| (u, true)).chain(searches.iter().map(|t| (t, false))).map(|(term, free)| scope.spawn(move || list(term, "15", free))).collect(); jobs.into_iter().map(|j| j.join()).collect() });
+        if !results.iter().any(|r| matches!(r, Ok(Ok(_)))) { return Err(if online() { "YouTube no respondió. Inténtalo de nuevo en un momento." } else { OFFLINE }.into()); }
+        let mut rows: Vec<Video> = vec![]; for v in results.into_iter().flatten().flatten().flatten().filter(is_song) { if !rows.iter().any(|r| r.id == v.id) { rows.push(v); } }
+        rows.sort_by_key(|v| std::cmp::Reverse((v.free, song_score(v))));
+        Ok(rows)
     }
     /// Datos de un enlace. Si YouTube no contesta, al menos se puede enlazar un archivo.
     pub fn look_up(id: &str) -> Video {
@@ -274,6 +286,17 @@ mod desktop {
             let l: Vec<_> = self.jobs.iter().filter_map(|(id, j)| match j.done.try_recv() { Ok(r) => Some((id.clone(), r)), Err(mpsc::TryRecvError::Disconnected) => Some((id.clone(), Err("la descarga se interrumpió".into()))), _ => None }).collect(); l.into_iter().filter_map(|(id, r)| self.jobs.remove(&id).map(|j| (j, r))).collect()
         }
     }
+}
+
+#[cfg(not(target_os = "android"))]
+fn song_score(video: &Video) -> u8 {
+    let title = video.title.to_lowercase();
+    let channel = video.channel.to_lowercase();
+    let mut score = 0;
+    for (phrase, points) in [("official music video", 8), ("video oficial", 8), ("official audio", 7), ("provided to youtube", 7), ("letra", 4), ("lyrics", 4), ("audio oficial", 7), ("music video", 6), (" - topic", 5)] {
+        if title.contains(phrase) || channel.contains(phrase) { score += points; }
+    }
+    score
 }
 
 /// ¿Es una canción suelta? Fuera sesiones largas, clips, conciertos, entrevistas, reacciones y noticias.

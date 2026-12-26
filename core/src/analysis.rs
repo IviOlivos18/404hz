@@ -1,4 +1,4 @@
-//! BPM, rejilla, tonalidad y onda. Mismo algoritmo que worker.js: si cambias uno, cambia el otro.
+//! BPM, rejilla, tonalidad y onda.
 use std::f64::consts::PI;
 use std::thread;
 
@@ -63,7 +63,11 @@ fn fold(env: &[f32], from: usize, to: usize, period: f64) -> Fold {
     Fold { s: s - sum * sum / BINS as f64, bi, h }
 }
 
-pub fn tempo(env: &[f32], sr: f64) -> (f64, f64) {
+/// Tempo y primer golpe.
+pub fn tempo(env: &[f32], sr: f64) -> (f64, f64) { beat_of(env, sr, true) }
+/// Como medían las versiones hasta la 1.1.0: a veces se quedaba en 4/5 o 4/3 del tempo real. Solo sirve para reconocer esas medidas y rehacerlas.
+pub fn tempo_old(env: &[f32], sr: f64) -> (f64, f64) { beat_of(env, sr, false) }
+fn beat_of(env: &[f32], sr: f64, both: bool) -> (f64, f64) {
     let (fps, n) = (sr / HOP as f64, env.len());
     if (n as f64) < fps * 4.0 { return (120.0, 0.0); }
     let span = n.min((fps * 60.0) as usize); let from = (n - span) / 2;
@@ -73,10 +77,12 @@ pub fn tempo(env: &[f32], sr: f64) -> (f64, f64) {
         for (b, s) in list.iter().zip(s) { if s > best { best = s; bpm = *b; } }
         (bpm, best)
     };
-    let (c0, _) = pick(&steps(70.0, 180.0, 0.1, false), &|b| fold(env, from, from + span, fps * 60.0 / b).s * (-0.5 * ((b / 122.0).log2() / 0.7).powi(2)).exp());
-    let (mut bpm, bs) = pick(&steps(c0 - 0.4, c0 + 0.4, 0.01, true), &|b| fold(env, 0, n, fps * 60.0 / b).s);
+    // En el tempo de verdad también encajan las corcheas: por eso puntúa junto con su doble.
+    let score = |a: usize, z: usize, b: f64| fold(env, a, z, fps * 60.0 / b).s + if both { fold(env, a, z, fps * 30.0 / b).s } else { 0.0 };
+    let (c0, _) = pick(&steps(70.0, 180.0, 0.1, false), &|b| score(from, from + span, b) * (-0.5 * ((b / 122.0).log2() / 0.7).powi(2)).exp());
+    let (mut bpm, bs) = pick(&steps(c0 - 0.4, c0 + 0.4, 0.01, true), &|b| score(0, n, b));
     let r = (bpm + 0.5).floor();
-    if (r - bpm).abs() < 0.12 && fold(env, 0, n, fps * 60.0 / r).s > bs * 0.9 { bpm = r; }
+    if (r - bpm).abs() < 0.12 && score(0, n, r) > bs * 0.9 { bpm = r; }
     bpm = (bpm * 100.0 + 0.5).floor() / 100.0;
     let period = fps * 60.0 / bpm; let f = fold(env, 0, n, period);
     let (mut num, mut den) = (0f64, 1e-9f64);
@@ -85,6 +91,51 @@ pub fn tempo(env: &[f32], sr: f64) -> (f64, f64) {
     let mut phase = (((f.bi as f64 + num / den) / BINS as f64 * period + 0.5) * HOP as f64).rem_euclid(beat);
     if beat - phase < 0.012 * sr { phase = 0.0; }
     (bpm, phase)
+}
+
+/// Afina la rejilla con el ataque real de cada golpe: `tempo` acierta a unos milisegundos, esto a menos de uno, y sin irse al final de la canción.
+pub fn refine(l: &[f32], r: &[f32], sr: f64, bpm: f64, first: f64) -> (f64, f64) {
+    const STEP: usize = 32; let beat = 60.0 / bpm * sr; let n = l.len().min(r.len()); let total = ((n as f64 - first) / beat) as usize; if total < 16 { return (bpm, first); }
+    // Subida de energía cada 32 muestras.
+    let mut rise = Vec::with_capacity(n / STEP); let (mut old, mut was) = (0f64, 0f64);
+    for c in 0..n / STEP { let e = l[c * STEP..(c + 1) * STEP].iter().zip(&r[c * STEP..(c + 1) * STEP]).map(|(x, y)| ((*x + *y) as f64 * 0.5).powi(2)).sum::<f64>() / STEP as f64; let v = (300.0 * e.sqrt()).ln_1p(); let low = old.max(was); rise.push((v - low).max(0.0) as f32); old = was; was = v; }
+    let reach = (0.035 * sr / STEP as f64) as i64;
+    // Desfase del ataque en un tramo de golpes, y lo claro que se oye.
+    let look = |from: usize, to: usize| -> Option<(f64, f64)> {
+        let mut h = vec![0f64; (2 * reach + 1) as usize]; for i in from..to { let c = ((first + i as f64 * beat) / STEP as f64).round() as i64; for (k, h) in h.iter_mut().enumerate() { let j = c + k as i64 - reach; if j >= 0 && (j as usize) < rise.len() { *h += rise[j as usize] as f64; } } }
+        let sum: f64 = h.iter().sum(); if sum <= 0.0 { return None; } let k = (0..h.len()).max_by(|a, b| h[*a].total_cmp(&h[*b])).unwrap(); let (a, b) = (k.saturating_sub(1), (k + 1).min(h.len() - 1)); let w: f64 = (a..=b).map(|i| h[i]).sum(); let at = (a..=b).map(|i| i as f64 * h[i]).sum::<f64>() / w; Some(((at - reach as f64) * STEP as f64, w / sum))
+    };
+    let mut p: Vec<(f64, f64, f64)> = (0..total / 16).filter_map(|s| look(s * 16, s * 16 + 16).map(|(o, w)| (s as f64 * 16.0 + 7.5, o, w))).filter(|x| x.2 > 0.12).collect(); if p.len() < 2 { return (bpm, first); }
+    let line = |p: &[(f64, f64, f64)]| { let w: f64 = p.iter().map(|x| x.2).sum(); let (mx, my) = (p.iter().map(|x| x.0 * x.2).sum::<f64>() / w, p.iter().map(|x| x.1 * x.2).sum::<f64>() / w); let (a, b) = p.iter().fold((0.0, 1e-9), |s, x| (s.0 + x.2 * (x.0 - mx) * (x.1 - my), s.1 + x.2 * (x.0 - mx).powi(2))); let k = if p.len() < 4 { 0.0 } else { a / b }; (my - k * mx, k) };
+    let mut fit = line(&p); for _ in 0..3 { let mut e: Vec<f64> = p.iter().map(|x| (x.1 - fit.0 - fit.1 * x.0).abs()).collect(); e.sort_by(f64::total_cmp); let far = (e[e.len() / 2] * 3.0).max(0.001 * sr); let keep: Vec<_> = p.iter().copied().filter(|x| (x.1 - fit.0 - fit.1 * x.0).abs() <= far).collect(); if keep.len() < 2 || keep.len() == p.len() { break; } p = keep; fit = line(&p); }
+    // Golpes que no se ponen de acuerdo: es una canción tocada a mano y se deja como estaba.
+    let miss = p.iter().map(|x| (x.1 - fit.0 - fit.1 * x.0).abs()).sum::<f64>() / p.len() as f64; if miss > 0.006 * sr { return (bpm, first); }
+    let round = (bpm - bpm.round()).abs() < 1e-9 && (fit.1 * total as f64).abs() < 0.003 * sr; let k = if round { 0.0 } else { fit.1 }; let start = if round { p.iter().map(|x| x.1 * x.2).sum::<f64>() / p.iter().map(|x| x.2).sum::<f64>() } else { fit.0 };
+    let beat = beat + k; let mut at = first + start; while at < -0.0005 * sr { at += beat; } (60.0 * sr / beat, at.max(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Peor error de la rejilla, en ms, en toda la canción.
+    fn off(start: f64, real: f64) -> (f64, f64) {
+        let sr = 48000.0; let n = (sr * 200.0) as usize; let beat = 60.0 / real * sr; let mut l = vec![0f32; n]; let mut seed = 7u32; let mut noise = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed as f32 / u32::MAX as f32 - 0.5 };
+        for (i, x) in l.iter_mut().enumerate() { let t = i as f64 - start; if t < 0.0 { continue; } let q = (t % beat) / sr; *x += ((2.0 * PI * (50.0 * q + 6.0 * (1.0 - (-q * 30.0).exp()))).sin() * (-q * 9.0).exp() * 0.6) as f32; let h = ((t + beat / 2.0) % beat) / sr; *x += noise() * (-h * 45.0).exp() as f32 * 0.3; *x += noise() * 0.01 + (2.0 * PI * 330.0 * i as f64 / sr).sin() as f32 * 0.05; }
+        let (_, env) = bands(&l, &l, sr); let (b, f) = tempo(&env, sr); let near = |x: f64, from: f64, w: f64| (x - (from + ((x - from) / w).round() * w)).abs() / sr * 1000.0;
+        // El doble o la mitad del tempo también valen, mientras cada marca caiga en un golpe.
+        let worst = |b: f64, f: f64| { let w = 60.0 / b * sr; let (from, a, to, c) = if b < real * 0.75 { (f, w, start, beat) } else { (start, beat, f, w) }; (0..(190.0 * sr / a) as usize).map(|i| near(from + i as f64 * a, to, c)).fold(0f64, f64::max) }; let (b2, f2) = refine(&l, &l, sr, b, f); (worst(b, f), worst(b2, f2))
+    }
+    /// Con HZ404_SONGS=lista.txt enseña cómo puntúa cada tempo posible.
+    #[test] fn mira_canciones() {
+        let Some(l) = std::env::var_os("HZ404_SONGS") else { return }; for p in std::fs::read_to_string(l).unwrap().lines() {
+            let ext = p.rsplit('.').next().unwrap().to_lowercase(); let Ok((l, r, sr)) = crate::audio::decode(std::fs::read(p).unwrap(), &ext) else { println!("no abre {p}"); continue }; let sr = sr as f64; let (_, env) = bands(&l, &r, sr); let (b, _) = tempo(&env, sr); let fps = sr / HOP as f64;
+            let n = env.len(); let span = n.min((fps * 60.0) as usize); let from = (n - span) / 2; let list: Vec<f64> = (0..3700).map(|i| 33.0 + i as f64 * 0.1).collect(); let s = spread(&list, |b| fold(&env, from, from + span, fps * 60.0 / *b).s); let e: f64 = env[from..from + span].iter().map(|x| *x as f64).sum::<f64>().powi(2); let at = |b: f64| { let i = ((b - 33.0) * 10.0).round() as i64; (i - 1..=i + 1).filter_map(|i| s.get(i.max(0) as usize)).fold(0f64, |a, b| a.max(*b)) / e * 48.0 };
+            let prior = |b: f64, w: f64| (-0.5 * ((b / 122.0).log2() / w).powi(2)).exp(); let best = |f: &dyn Fn(f64) -> f64| (700..1900).map(|i| i as f64 / 10.0).max_by(|a, b| f(*a).total_cmp(&f(*b))).unwrap();
+            let r = [best(&|b| at(b) * prior(b, 0.7)), best(&|b| (at(b) + at(2.0 * b)) * prior(b, 0.7)), best(&|b| (at(b) + at(2.0 * b)) * prior(b, 1.0)), best(&|b| (at(b) + at(2.0 * b) + 0.5 * at(b / 2.0)) * prior(b, 0.7)), best(&|b| at(b).max(at(2.0 * b)) * prior(b, 0.9)), best(&|b| (at(b) * at(2.0 * b)).sqrt() * prior(b, 0.7))];
+            println!("{:<34.34} {b:7.2} | {}  | {}", p.rsplit('/').next().unwrap(), r.map(|x| format!("{x:6.1}")).join(" "), [b, b * 1.25, b * 0.625, b * 2.0 / 3.0, b * 0.75, b / 2.0, b * 2.0].map(|x| format!("{x:.0}:{:.2}", at(x))).join(" "));
+        }
+    }
+    #[test] fn las_marcas_caen_en_el_golpe() { for (start, real) in [(0.0, 124.0), (7000.0, 128.0), (20011.0, 99.373), (3333.0, 140.0), (15000.0, 87.216), (9999.0, 174.5)] { let (a, b) = off(start, real); println!("{real}: antes {a:.2} ms, ahora {b:.2} ms"); assert!(b < 1.5, "{real}: {b}"); } }
 }
 
 fn fft(re: &mut [f64], im: &mut [f64], tw: &[(f64, f64)]) {

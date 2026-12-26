@@ -22,8 +22,8 @@ impl App {
         for i in 0..3 { let y = b.top() + 17.0 + i as f32 * step; let mut f = self.slot(d, i); let mut ch = false; let mut combo = None; let w = (b.width() * 0.46).min(110.0);
             if button_as(ui, r(b.left(), y, w, h), ("efecto", d, i), f.kind.name(), if f.on { Look { fill: col, ink: pal().well, strong: true, font: 10.5, ..flat() } } else { Look { font: 10.5, ..hollow() } }, "Clic: activar o quitar").clicked() { f.on ^= true; ch = true; }
             let m = r(b.left() + w + 2.0, y, 20.0, h); let x = button_as(ui, m, ("elegir", d, i), "", hollow(), "Elegir efecto y duración"); tri(ui, m.center(), 3.4, 1, pal().ink);
-            egui::Popup::menu(&x).width(150.0).show(|ui| { for (k, s) in FxKind::ALL { if ui.selectable_label(f.kind == k, s).clicked() { f.kind = k; f.on = true; ch = true; } } ui.separator(); ui.horizontal(|ui| for t in [0.25, 0.5, 0.75, 1.0, 2.0] { if ui.selectable_label(f.beats == t, beats(t as f64)).clicked() { f.beats = t; ch = true; } }); let l = self.sound_combos(); if !l.is_empty() { ui.separator(); ui.weak("Combinados"); for (n, s) in l { if ui.button(n).clicked() { combo = Some(s); } } } ui.separator(); if ui.button("Añadir más…").clicked() { self.settings = true; self.x.tab = 9; } });
-            ch |= fader(ui, r(m.right() + 6.0, y, (b.right() - m.right() - 6.0).max(20.0), h), ("fuerza", d, i), &mut f.amt, 0.5, false); if let Some(l) = combo { self.put_combo(d, &l); } else if ch { self.set_slot(d, i, f); } }
+            egui::Popup::menu(&x).width(150.0).show(|ui| { for (k, s) in FxKind::ALL { if ui.selectable_label(f.kind == k, s).clicked() { if f.kind != k { f.on = false; } f.kind = k; ch = true; } } ui.separator(); ui.horizontal(|ui| for t in [0.25, 0.5, 0.75, 1.0, 2.0] { if ui.selectable_label(f.beats == t, beats(t as f64)).clicked() { f.beats = t; ch = true; } }); let l = self.sound_combos(); if !l.is_empty() { ui.separator(); ui.weak("Combinados"); for (n, s) in l { if ui.button(n).clicked() { combo = Some(s); } } } ui.separator(); if ui.button("Añadir más…").clicked() { self.settings = true; self.x.tab = 9; } });
+            ch |= fader(ui, r(m.right() + 6.0, y, (b.right() - m.right() - 6.0).max(20.0), h), ("fuerza", d, i), &mut f.amt, 0.5, false); if let Some(l) = combo { self.put_combo(d, &l, false); } else if ch { self.set_slot(d, i, f); } }
     }
     pub fn slot(&self, d: usize, i: usize) -> FxSet { if i == 0 { self.decks[d].fx } else { self.decks[d].more[i - 1] } }
     pub fn set_slot(&mut self, d: usize, i: usize, f: FxSet) { if i == 0 { self.decks[d].fx = f; self.set_fx(d); } else { self.decks[d].more[i - 1] = f; self.send(Cmd::FxSlot(d, i, f)); } }
@@ -47,7 +47,7 @@ impl App {
     fn pad_face(&self, d: usize, i: usize) -> (String, Option<Color32>) {
         let col = pal().col[d]; let live = self.sh.deck[d].loop_s.get() >= 0.0; let lp = self.decks[d].lp; match self.x.page[d] {
             0 => { let c = self.decks[d].track.as_ref().and_then(|t| t.cues[i]); (c.map_or(format!("{}", i + 1), clock), c.map(|_| CUES[i])) } 1 => match i { 6 => ("÷2".into(), None), 7 => ("×2".into(), None), _ => (beats(PAD_LOOPS[i]), (live && lp == Some(PAD_LOOPS[i])).then_some(col)) },
-            2 => (PACKS[self.store.pack % 3].2[i].into(), None), 3 => (JUMPS[i].1.into(), None), 4 => (beats(ROLLS[i]), (self.x.t.roll[d] == Some(i)).then_some(pal().hot)), _ => (GRIDS[i].0.into(), None) }
+            2 => (self.pad_name(i), None), 3 => (JUMPS[i].1.into(), None), 4 => (beats(ROLLS[i]), (self.x.t.roll[d] == Some(i)).then_some(pal().hot)), _ => (GRIDS[i].0.into(), None) }
     }
     /// Un pad, desde el ratón o el teclado.
     pub fn pad_press(&mut self, d: usize, i: usize, down: bool) {

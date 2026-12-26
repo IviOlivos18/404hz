@@ -66,6 +66,10 @@ pub fn meter(ui: &Ui, q: Rect, level: f64) {
     let up = q.height() > q.width(); let long = if up { q.height() } else { q.width() }; let n = ((long + 2.0) / 9.0).round().max(6.0) as usize; let step = (long + 2.0) / n as f32; let on = ((1.0 + 20.0 * (level + 1e-5).log10() / 42.0).clamp(0.0, 1.0) * n as f64).round() as usize;
     for i in 0..n { let c = if i + 1 >= n { Color32::from_rgb(0xe8, 0x50, 0x5b) } else if i as f32 >= n as f32 * 0.8 { pal().hot } else { Color32::from_rgb(0xa8, 0xd4, 0x6f) }; let c = if i < on { c } else { mix(pal().panel, c, 0.17) }; let a = i as f32 * step; ui.painter().rect_filled(if up { r(q.left(), q.bottom() - a - step + 2.0, q.width(), step - 2.0) } else { r(q.left() + a, q.top(), step - 2.0, q.height()) }, 1.0, c); }
 }
+/// Cada cuántos tempos va una marca ancha en las ondas: ancha, delgada, delgada, ancha. Solo es dibujo; loops y sync siguen contando de cuatro en cuatro.
+pub const WIDE: i64 = 3;
+/// Centro de un píxel de la pantalla. Las líneas de ancho impar puestas ahí quedan centradas de verdad.
+pub fn middle(ui: &Ui, v: f32) -> f32 { let k = ui.pixels_per_point(); ((v * k).floor() + 0.5) / k }
 pub fn bar(m: &mut Mesh, x: f32, y: f32, h: f32, c: Color32) { m.add_colored_rect(Rect::from_min_max(pos2(x, y - h), pos2(x + 1.0, y + h)), c); }
 /// Disco: arco de avance, aguja que gira a 33⅓ rpm y pulso del compás en el centro.
 pub fn jog(ui: &Ui, c: Pos2, rad: f32, loaded: bool, part: f32, secs: f64, beat: Option<usize>, held: bool, col: Color32) {

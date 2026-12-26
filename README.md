@@ -27,6 +27,8 @@ La app es el mando de 404 Hz en tu computadora. Al abrirla ves la **Cabina**: mu
 
 La primera vez, activa **Configuración → Teléfono** en la computadora y toca **Escanear código** en Android. Los dos equipos deben usar el mismo wifi. Después se conecta sola. Si no conecta, pulsa **Permitir teléfono** en la computadora. Con **Mezclar solo en este teléfono** la usas sin computadora.
 
+Las canciones se eligen en una ventana, de tus carpetas o de YouTube. Tu música viaja por el wifi de casa; buscar en YouTube necesita internet.
+
 La APK usa [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor), con licencia GPL-3.0, y se distribuye bajo esa licencia.
 
 ## Antes de instalar
@@ -41,6 +43,10 @@ También puedes traer un efecto de imagen en un archivo `.glsl`. Dentro va solo 
 
     // Rojo puro
     return mix(src(p), vec3(1.,0.,0.), amt);
+
+## Sampler y teclado
+
+Suelta una canción o un sonido sobre un pad del **Sampler** para usarlo ahí. Con el teclado, reproducir, cue, parar y sync tienen una sola tecla cada uno y actúan sobre el plato seleccionado; con Tab cambias de plato. Se ajustan en **Configuración → Teclado**.
 
 ## Cuadrar dos canciones
 
