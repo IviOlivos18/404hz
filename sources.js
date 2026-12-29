@@ -53,43 +53,26 @@ function link(u) {
 }
 const version = async (bin) => (await run(bin, ['--version'], 15000)).trim();
 const searches = new Map(), pending = new Map(), SEARCH_TTL = 5 * 60 * 1000, SEARCH_LIMIT = 30;
-const musicTerms = ['official music video', 'official audio', '"Provided to YouTube"', 'lyrics', ''];
-const isMusicResult = (row) => {
-  const text = `${row.title} ${row.artist}`.toLowerCase();
-  const skip = ['concert', 'reaction', 'interview', 'documentary', 'tutorial', 'podcast', 'gameplay', 'news', 'trailer', 'full album', 'continuous mix', 'nonstop', 'live at ', 'live from ', ' en vivo'];
-  return row.dur >= 60 && row.dur <= 1800 && !skip.some((term) => text.includes(term))
-    && !/\b(cover|karaoke|unboxing|vlog|episode|review)\b/.test(text);
-};
-const musicScore = (row) => {
-  const text = `${row.title} ${row.artist}`.toLowerCase();
-  return (text.includes('official music video') || text.includes('video oficial') ? 8 : 0)
-    + (text.includes('official audio') || text.includes('audio oficial') ? 7 : 0)
-    + (text.includes('provided to youtube') ? 7 : 0)
-    + (text.includes('lyrics') || text.includes('letra') ? 4 : 0)
-    + (text.includes(' - topic') ? 5 : 0);
-};
-async function search(bin, q) {
+async function search(bin, q, start = 0) {
   q = q.trim();
   if (!q || q.length > 500) throw new Error('escribe un título o pega un enlace de YouTube');
   const exact = /^https?:\/\//i.test(q);
   const input = exact ? link(q) : q;
-  const key = JSON.stringify([bin, input]), now = Date.now(), cached = searches.get(key);
+  const offset = exact ? 0 : Math.max(0, Number(start) || 0);
+  const key = JSON.stringify([bin, input, offset]), now = Date.now(), cached = searches.get(key);
   if (cached && cached.until > now) return cached.rows;
   if (pending.has(key)) return pending.get(key);
   const request = (async () => {
-    const terms = exact ? [input] : musicTerms.map((suffix) => `ytsearch15:${input}${suffix ? ` ${suffix}` : ''}`);
-    const replies = await Promise.allSettled(terms.map((term) => run(bin, [...BASE, ...(exact ? ['--no-playlist', '--ignore-no-formats-error'] : ['--flat-playlist']), '-J', '--', term], 22000)));
-    if (replies.every((reply) => reply.status === 'rejected')) throw replies[0].reason;
+    const term = exact ? input : `ytsearchall:${input}`;
+    const args = [...BASE, ...(exact ? ['--no-playlist', '--ignore-no-formats-error'] : ['--flat-playlist', ...(offset ? ['--playlist-start', String(offset + 1)] : []), '--playlist-end', String(offset + 50)]), '-J', '--', term];
+    const r = JSON.parse(await run(bin, args, 30000));
+    const entries = exact ? [r] : (r.entries || []);
     const byId = new Map();
-    for (const reply of replies) {
-      if (reply.status !== 'fulfilled') continue;
-      const r = JSON.parse(reply.value);
-      const entries = exact ? [r] : r.entries || [];
-      for (const e of entries.filter((item) => VIDEO_ID.test(item?.id || '')).map((item) => ({
-        id: item.id, title: item.title || item.id, artist: item.channel || item.uploader || '', dur: item.duration || 0,
-      })).filter((item) => exact || isMusicResult(item))) if (!byId.has(e.id)) byId.set(e.id, e);
+    for (const item of entries) {
+      if (!VIDEO_ID.test(item?.id || '')) continue;
+      byId.set(item.id, { id: item.id, title: item.title || item.id, artist: item.channel || item.uploader || '', dur: item.duration || 0 });
     }
-    const rows = [...byId.values()].sort((a, b) => musicScore(b) - musicScore(a));
+    const rows = [...byId.values()];
     for (const [k, cached] of searches) if (cached.until <= Date.now()) searches.delete(k);
     searches.set(key, { rows, until: Date.now() + SEARCH_TTL });
     if (searches.size > SEARCH_LIMIT) searches.delete(searches.keys().next().value);

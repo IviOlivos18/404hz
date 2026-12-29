@@ -18,29 +18,38 @@ fn spread<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     })
 }
 
-pub fn bands(l: &[f32], r: &[f32], sr: f64) -> (Wave, Vec<f32>) {
-    let n = l.len() / HOP;
-    let (mut lo, mut mi, mut hi, mut env) = (vec![0f32; n], vec![0f32; n], vec![0f32; n], vec![0f32; n]);
-    let (a, b) = (1.0 - (-2.0 * PI * 180.0 / sr).exp(), 1.0 - (-2.0 * PI * 2500.0 / sr).exp());
-    let (mut l1, mut l2, mut m1, mut prev_low, mut prev_hi) = (0f64, 0f64, 0f64, 0f64, 0f64);
-    for c in 0..n {
-        let (mut pl, mut pm, mut ph, mut el, mut eh) = (0f64, 0f64, 0f64, 0f64, 0f64);
-        for (x, y) in l[c * HOP..(c + 1) * HOP].iter().zip(&r[c * HOP..(c + 1) * HOP]) {
+pub fn bands(l: &[f32], r: &[f32], sr: f64) -> (Wave, Vec<f32>) { let mut b = Bands::new(sr); b.push(l, r); (b.wave(0), b.env) }
+
+/// La onda y los golpes, medidos según va llegando el audio.
+pub struct Bands { a: f64, b: f64, z: [f64; 3], prev: [f64; 2], lo: Vec<f32>, mi: Vec<f32>, hi: Vec<f32>, pub env: Vec<f32>, rest: (Vec<f32>, Vec<f32>) }
+impl Bands {
+    pub fn new(sr: f64) -> Self { Self { a: 1.0 - (-2.0 * PI * 180.0 / sr).exp(), b: 1.0 - (-2.0 * PI * 2500.0 / sr).exp(), z: [0.0; 3], prev: [0.0; 2], lo: vec![], mi: vec![], hi: vec![], env: vec![], rest: (vec![], vec![]) } }
+    pub fn push(&mut self, l: &[f32], r: &[f32]) {
+        let k = if self.rest.0.is_empty() { 0 } else { (HOP - self.rest.0.len()).min(l.len()) };
+        if k > 0 { self.rest.0.extend_from_slice(&l[..k]); self.rest.1.extend_from_slice(&r[..k]); if self.rest.0.len() < HOP { return; } let (a, b) = std::mem::take(&mut self.rest); self.hop(&a, &b); }
+        let (l, r) = (&l[k..], &r[k..]); let (a, b) = (l.chunks_exact(HOP), r.chunks_exact(HOP)); let (x, y) = (a.remainder(), b.remainder());
+        for (l, r) in a.zip(b) { self.hop(l, r); } self.rest.0.extend_from_slice(x); self.rest.1.extend_from_slice(y);
+    }
+    fn hop(&mut self, l: &[f32], r: &[f32]) {
+        let (a, b) = (self.a, self.b); let [mut l1, mut l2, mut m1] = self.z; let (mut pl, mut pm, mut ph, mut el, mut eh) = (0f64, 0f64, 0f64, 0f64, 0f64);
+        for (x, y) in l.iter().zip(r) {
             let x = (*x as f64 + *y as f64) / 2.0;
             l1 += a * (x - l1); l2 += a * (l1 - l2); m1 += b * (x - m1);
             let (h, m) = (x - m1, m1 - l2);
             pl = pl.max(l2.abs()); pm = pm.max(m.abs()); ph = ph.max(h.abs());
             el += l2 * l2; eh += h * h;
         }
-        lo[c] = pl as f32; mi[c] = pm as f32; hi[c] = ph as f32;
+        self.z = [l1, l2, m1]; self.lo.push(pl as f32); self.mi.push(pm as f32); self.hi.push(ph as f32);
         let gl = (300.0 * (el / HOP as f64).sqrt()).ln_1p();
         let gh = (300.0 * (eh / HOP as f64).sqrt()).ln_1p();
-        env[c] = ((gl - prev_low).max(0.0) + 0.35 * (gh - prev_hi).max(0.0)) as f32;
-        prev_low = gl; prev_hi = gh;
+        self.env.push(((gl - self.prev[0]).max(0.0) + 0.35 * (gh - self.prev[1]).max(0.0)) as f32); self.prev = [gl, gh];
     }
-    let top = lo.iter().chain(&mi).chain(&hi).fold(1e-6f64, |t, x| t.max(*x as f64));
-    let q = |f: Vec<f32>| f.into_iter().map(|x| ((x as f64 / top).sqrt() * 255.0).min(255.0) as u8).collect();
-    (Wave { lo: q(lo), mi: q(mi), hi: q(hi) }, env)
+    /// La onda de lo que ha llegado; si la canción mide `len` muestras, lo que falta sale vacío.
+    pub fn wave(&self, len: usize) -> Wave {
+        let top = self.lo.iter().chain(&self.mi).chain(&self.hi).fold(1e-6f64, |t, x| t.max(*x as f64)); let n = (len / HOP).max(self.lo.len());
+        let q = |f: &[f32]| { let mut v: Vec<u8> = f.iter().map(|x| ((*x as f64 / top).sqrt() * 255.0).min(255.0) as u8).collect(); v.resize(n, 0); v };
+        Wave { lo: q(&self.lo), mi: q(&self.mi), hi: q(&self.hi) }
+    }
 }
 
 struct Fold { s: f64, bi: usize, h: [f32; BINS] }
@@ -95,10 +104,26 @@ fn beat_of(env: &[f32], sr: f64, both: bool) -> (f64, f64) {
 
 /// Afina la rejilla con el ataque real de cada golpe: `tempo` acierta a unos milisegundos, esto a menos de uno, y sin irse al final de la canción.
 pub fn refine(l: &[f32], r: &[f32], sr: f64, bpm: f64, first: f64) -> (f64, f64) {
-    const STEP: usize = 32; let beat = 60.0 / bpm * sr; let n = l.len().min(r.len()); let total = ((n as f64 - first) / beat) as usize; if total < 16 { return (bpm, first); }
-    // Subida de energía cada 32 muestras.
-    let mut rise = Vec::with_capacity(n / STEP); let (mut old, mut was) = (0f64, 0f64);
-    for c in 0..n / STEP { let e = l[c * STEP..(c + 1) * STEP].iter().zip(&r[c * STEP..(c + 1) * STEP]).map(|(x, y)| ((*x + *y) as f64 * 0.5).powi(2)).sum::<f64>() / STEP as f64; let v = (300.0 * e.sqrt()).ln_1p(); let low = old.max(was); rise.push((v - low).max(0.0) as f32); old = was; was = v; }
+    let n = l.len().min(r.len()); let mut v = Rise::default(); v.push(&l[..n], &r[..n]); refine_rise(&v.v, n, sr, bpm, first)
+}
+const STEP: usize = 32;
+/// Subida de energía cada 32 muestras, medida según llega el audio.
+#[derive(Default)]
+pub struct Rise { pub v: Vec<f32>, sum: f64, n: usize, old: f64, was: f64 }
+impl Rise {
+    /// Muestras recibidas.
+    pub fn len(&self) -> usize { self.n }
+    pub fn is_empty(&self) -> bool { self.n == 0 }
+    pub fn push(&mut self, l: &[f32], r: &[f32]) {
+        for (x, y) in l.iter().zip(r) {
+            self.sum += ((*x + *y) as f64 * 0.5).powi(2); self.n += 1;
+            if self.n % STEP == 0 { let v = (300.0 * (self.sum / STEP as f64).sqrt()).ln_1p(); let low = self.old.max(self.was); self.v.push((v - low).max(0.0) as f32); self.old = self.was; self.was = v; self.sum = 0.0; }
+        }
+    }
+}
+/// Lo mismo que `refine`, con las subidas ya medidas de una canción de `n` muestras.
+pub fn refine_rise(rise: &[f32], n: usize, sr: f64, bpm: f64, first: f64) -> (f64, f64) {
+    let beat = 60.0 / bpm * sr; let total = ((n as f64 - first) / beat) as usize; if total < 16 { return (bpm, first); }
     let reach = (0.035 * sr / STEP as f64) as i64;
     // Desfase del ataque en un tramo de golpes, y lo claro que se oye.
     let look = |from: usize, to: usize| -> Option<(f64, f64)> {
@@ -158,18 +183,17 @@ fn fft(re: &mut [f64], im: &mut [f64], tw: &[(f64, f64)]) {
     }
 }
 
-pub fn key(l: &[f32], r: &[f32], sr: f64) -> String {
+pub fn key(l: &[f32], r: &[f32], sr: f64) -> String { key_of(l.len(), sr, |o, n| (l[o..o + n].to_vec(), r[o..o + n].to_vec())) }
+/// Escucha hasta 80 trozos repartidos por la canción; `get` da `n` muestras desde un punto.
+pub fn key_of(len: usize, sr: f64, mut get: impl FnMut(usize, usize) -> (Vec<f32>, Vec<f32>)) -> String {
     const D: usize = 8; const N: usize = 4096; const NEED: usize = N * D;
-    if l.len() < NEED { return String::new(); }
-    let sr2 = sr / D as f64; let frames = 80.min(l.len() / NEED);
+    if len < NEED { return String::new(); }
+    let sr2 = sr / D as f64; let frames = 80.min(len / NEED);
     let tw: Vec<(f64, f64)> = (0..N / 2).map(|k| { let w = -2.0 * PI * k as f64 / N as f64; (w.cos(), w.sin()) }).collect();
-    let parts = spread(&(0..frames).collect::<Vec<_>>(), |f| {
-        let o = (*f as f64 * (l.len() - NEED) as f64 / (frames - 1).max(1) as f64) as usize;
+    let heard: Vec<Vec<f64>> = (0..frames).map(|f| { let o = (f as f64 * (len - NEED) as f64 / (frames - 1).max(1) as f64) as usize; let (l, r) = get(o, NEED); l.chunks(D).zip(r.chunks(D)).map(|(a, b)| a.iter().zip(b).map(|(x, y)| *x as f64 + *y as f64).sum()).collect() }).collect();
+    let parts = spread(&heard, |v| {
         let (mut re, mut im) = (vec![0f64; N], vec![0f64; N]);
-        for i in 0..N {
-            let at = o + i * D; let s: f64 = (at..at + D).map(|k| l[k] as f64 + r[k] as f64).sum();
-            re[i] = s * (0.5 - 0.5 * (2.0 * PI * i as f64 / N as f64).cos());
-        }
+        for (i, s) in v.iter().enumerate().take(N) { re[i] = s * (0.5 - 0.5 * (2.0 * PI * i as f64 / N as f64).cos()); }
         fft(&mut re, &mut im, &tw);
         let (mut fr, mut sum) = ([0f64; 12], 1e-9f64);
         let mag = |k: usize| re[k].hypot(im[k]);

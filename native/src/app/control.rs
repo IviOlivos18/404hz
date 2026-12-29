@@ -35,7 +35,8 @@ impl App {
             Ev::Learned(_) => { self.store.midi = m.saved.clone(); if let Some(w) = self.x.wiz { self.x.wiz = Some(w + 1); } }
             Ev::Touch(d, on) => self.jog_touch(d, on), Ev::Here(n) => self.card_here(n), Ev::Gone(n) => self.card_gone(&n),
             Ev::Jog(d, turn, edge) => self.jog_turn(d, turn, edge),
-            Ev::Vinyl(d, turn, vinyl) => { let on = self.playing(d); if on && !vinyl && self.decks[d].vol > 0.0 { self.push_song(d, turn); } else if self.decks[d].track.is_some() && (!on || vinyl || self.decks[d].vol == 0.0) { self.hand(d, true); self.send(Cmd::Drag(d, turn * 1.8 * self.sr * if on { 2.0 } else { 1.0 })); self.x.jog_end[d] = Some(Instant::now() + Duration::from_millis(60)); } }
+            // Sonando y sin Vinyl solo empuja, también con el volumen abajo: así se cuadra por los audífonos antes de entrar.
+            Ev::Vinyl(d, turn, vinyl) => { let on = self.playing(d); if on && !vinyl { self.push_song(d, turn); } else if self.decks[d].track.is_some() { self.hand(d, true); self.send(Cmd::Drag(d, turn * 1.8 * self.sr * if on { 2.0 } else { 1.0 })); self.x.jog_end[d] = Some(Instant::now() + Duration::from_millis(60)); } }
             Ev::Act(d, what, v) => self.act(d, &what, v), Ev::Starts => if self.store.start_reset && !self.playing(0) && !self.playing(1) { for n in ["A", "B"] { self.set_ctl(&format!("{n}.vol"), 0.0); self.set_ctl(&format!("{n}.filter"), 0.5); for k in ["pfl", "fx"] { let i = format!("{n}.{k}"); if self.lit(&i) { self.press(&i, true); } } } self.set_ctl("cuemix", 0.0); self.set_ctl("cuevol", 0.6); }
         } } self.x.midi = Some(m);
     }
@@ -48,9 +49,11 @@ impl App {
             _ if v == 0 => {} "fx-b1" | "fx-b2" => { let l = FxKind::ALL; let i = l.iter().position(|k| k.0 == self.decks[d].fx.kind).unwrap_or(0); self.decks[d].fx.on = false; self.decks[d].fx.kind = l[(i + if what == "fx-b1" { l.len() - 1 } else { 1 }) % l.len()].0; self.set_fx(d); self.status = format!("Plato {n}: {}", self.decks[d].fx.kind.name()); }
             "fx-b3" => { self.decks[d].fx.on ^= true; self.set_fx(d); } "fx-b4" => { self.decks[d].fx.on = false; self.set_fx(d); self.set_ctl(&format!("{n}.filter"), 0.5); }
             _ if !loaded => {} "sync" => self.sync(d), "loop-b1" | "loop-b2" => if self.sh.deck[d].loop_s.get() >= 0.0 { let b = self.decks[d].lp.unwrap_or(4.0) * if what == "loop-b1" { 0.5 } else { 2.0 }; self.set_loop(d, b.clamp(0.125, 64.0)); }, "loop-b3" => self.set_loop(d, 4.0),
-            "loop-b4" => if let Some((a, b)) = self.decks[d].last_loop { if self.sh.deck[d].loop_s.get() < 0.0 { self.decks[d].lp = Some(((b - a) / self.beat(d) * 8.0).round() / 8.0); self.send(Cmd::Loop(d, Some((a, b)))); self.send(Cmd::Seek(d, a)); } else { self.decks[d].lp = None; self.send(Cmd::Loop(d, None)); } }, _ => {}
+            "loop-b4" => self.reloop(d), _ => {}
         }
     }
+    /// Vuelve al último loop, o sale del que hay.
+    pub fn reloop(&mut self, d: usize) { if let Some((a, b)) = self.decks[d].last_loop { if self.sh.deck[d].loop_s.get() < 0.0 { self.decks[d].lp = Some(((b - a) / self.beat(d) * 8.0).round() / 8.0); self.send(Cmd::Loop(d, Some((a, b)))); self.send(Cmd::Seek(d, a)); } else { self.decks[d].lp = None; self.send(Cmd::Loop(d, None)); } } }
     /// Posición del fader de tempo que corresponde a lo que suena, también con sync.
     pub fn pitch_now(&self, d: usize) -> f32 { if self.decks[d].sync { ((self.sh.deck[d].rate.get() - 1.0) / self.decks[d].range * 0.5 + 0.5) as f32 } else { self.decks[d].pitch } }
     /// Vuelve poco a poco al tempo original; si alguien mueve el tempo, lo deja.
@@ -62,13 +65,13 @@ impl App {
     pub fn enqueue(&mut self, l: Vec<Track>) { let n = l.len(); let name = l.last().map(|t| t.title.clone()).unwrap_or_default(); for t in l { self.store.tracks.entry(t.path.clone()).or_insert(t.clone()); self.store.queue.retain(|p| *p != t.path); self.store.queue.push(t.path); } if self.x.auto.on { self.x.auto.queue = true; } self.status = if n == 1 { format!("{name} está en la cola de Automix") } else { format!("{n} pistas en la cola de Automix") }; self.touch(); }
     pub fn mixing(&self) -> bool { self.x.auto.fade.is_some() }
     pub fn drop_fade(&mut self) { self.x.auto.fade = None; }
-    pub fn automix(&mut self, on: bool) { if on && self.x.p.trial.is_some() { self.status = "Sal de Sandbox para usar Automix".into(); return; } if on { self.x.p.karaoke = false; } let manual = on && !self.playing(0) && !self.playing(1); self.x.auto = Auto { on, queue: !self.store.queue.is_empty(), manual, ..Default::default() }; if on { self.status = "Automix en marcha".into(); } }
+    pub fn automix(&mut self, on: bool) { if on && self.x.p.trial.is_some() { self.status = "Sal de Sandbox para usar Automix".into(); return; } if on { self.x.p.karaoke = false; } /* Parar a media mezcla no deja el plato atado al otro. */ if let Some(t) = self.x.auto.fade.as_ref().map(|f| f.to) { self.free(t); } let manual = on && !self.playing(0) && !self.playing(1); self.x.auto = Auto { on, queue: !self.store.queue.is_empty(), manual, ..Default::default() }; if on { self.status = "Automix en marcha".into(); } }
     /// Mezcla ahora hacia el otro plato en ocho segundos.
     pub fn mix_now(&mut self) {
         let live = [self.playing(0), self.playing(1)]; let from = match live { [true, true] => (self.xf > 0.5) as usize, [true, _] => 0, [_, true] => 1, _ => { self.status = "No hay nada sonando que mezclar".into(); return; } }; let to = 1 - from; if self.decks[to].track.is_none() { self.status = "Carga antes una pista en el otro plato".into(); return; }
         if !live[to] { self.follow(from, to, 0.1); self.play(to); } self.x.auto.fade = Some(Fade { from, to, start: self.xf, end: to as f32, t: Instant::now(), len: 8.0, auto: false }); self.status = format!("Mezclando hacia el plato {}", ["A", "B"][to]);
     }
-    fn follow(&mut self, from: usize, to: usize, lim: f64) { let b = |a: &Self, d: usize| a.decks[d].track.as_ref().map_or(0.0, |t| t.bpm); let r = b(self, from) * self.sh.deck[from].rate.get() / b(self, to).max(1.0); if [r, r * 2.0, r / 2.0].iter().any(|v| (v - 1.0).abs() < lim) { self.free(from); if !self.decks[to].sync { self.sync(to); } } }
+    fn follow(&mut self, from: usize, to: usize, lim: f64) { let b = |a: &Self, d: usize| a.decks[d].track.as_ref().map_or(0.0, |t| t.bpm); let r = b(self, from) * self.sh.deck[from].rate.get() / b(self, to).max(1.0); if [r, r * 2.0, r / 2.0].iter().any(|v| (v - 1.0).abs() < lim) { self.free(from); if !self.decks[to].sync { self.sync(to); } self.send(Cmd::Match(to)); } }
     fn left(&self, d: usize) -> f64 { (self.decks[d].n - self.pos(d)) / self.sr / self.sh.deck[d].rate.get().max(0.1) }
     pub fn auto_tick(&mut self) {
         for d in 0..2 { if let Some((t, p)) = self.x.glide[d] { let k = (t.elapsed().as_secs_f32() / 2.0).min(1.0); if self.decks[d].sync || (self.decks[d].pitch - self.x.glided[d]).abs() > 1e-4 { self.x.glide[d] = None; continue; } self.set_pitch(d, p + (0.5 - p) * k); self.x.glided[d] = self.decks[d].pitch; if k == 1.0 { self.x.glide[d] = None; } } }

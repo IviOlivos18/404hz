@@ -2,7 +2,14 @@
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
-pub struct Pcm { pub l: Vec<f32>, pub r: Vec<f32> }
+/// El audio de una canción: entero en `l` y `r` o, si es larga, por pedazos en `far`.
+#[derive(Default)]
+pub struct Pcm { pub l: Vec<f32>, pub r: Vec<f32>, pub far: Option<Arc<hz404_core::far::Far>> }
+impl Pcm {
+    pub fn len(&self) -> usize { self.far.as_ref().map_or(self.l.len(), |f| f.len()) }
+    /// Una muestra; fuera de la canción, o donde aún no hay nada, silencio.
+    #[inline] pub fn at(&self, k: isize) -> S { if k < 0 { return [0.0; 2]; } let k = k as usize; match &self.far { Some(f) => f.get(k).unwrap_or([0.0; 2]), None => match (self.l.get(k), self.r.get(k)) { (Some(l), Some(r)) => [*l, *r], _ => [0.0; 2] } } }
+}
 pub type S = [f32; 2];
 
 /// Valor que se mueve suave hacia su destino, para que ningún control haga clic.
@@ -51,18 +58,18 @@ const CAND: usize = 2 * MARGIN as usize + (REF - 1) * STRIDE as usize + 1;
 /// Velocidad variable, scratch, loops exactos a la muestra y bloqueo de tono (WSOLA).
 pub struct Player {
     pub pcm: Option<Arc<Pcm>>, pub pos: f64, pub v: f64, pub rate: f64, pub playing: bool, pub scr: bool, pub target: f64, pub lp: Option<(f64, f64)>, pub keylock: bool, pub ended: bool,
-    i: usize, gp: isize, gc: isize, grains: bool, silent: bool, jump: bool, o: S, last: S, window: Box<[f32; H]>, reference: [f32; REF], cand: Box<[f32; CAND]>,
+    i: usize, gp: isize, gc: isize, grains: bool, silent: bool, wait: bool, beat: u32, jump: bool, o: S, last: S, window: Box<[f32; H]>, reference: [f32; REF], cand: Box<[f32; CAND]>,
 }
 impl Player {
     pub fn new() -> Self {
-        Self { pcm: None, pos: 0.0, v: 0.0, rate: 1.0, playing: false, scr: false, target: 0.0, lp: None, keylock: true, ended: false, i: 0, gp: 0, gc: 0, grains: false, silent: true, jump: false, o: [0.0; 2], last: [0.0; 2],
+        Self { pcm: None, pos: 0.0, v: 0.0, rate: 1.0, playing: false, scr: false, target: 0.0, lp: None, keylock: true, ended: false, i: 0, gp: 0, gc: 0, grains: false, silent: true, wait: false, beat: 0, jump: false, o: [0.0; 2], last: [0.0; 2],
             window: Box::new(std::array::from_fn(|i| 0.5 - 0.5 * (PI * i as f32 / H as f32).cos())), reference: [0.0; REF], cand: Box::new([0.0; CAND]) }
     }
     /// Devuelve el audio anterior, para liberarlo fuera del hilo de sonido.
     pub fn load(&mut self, pcm: Option<Arc<Pcm>>) -> Option<Arc<Pcm>> {
         self.pos = 0.0; self.v = 0.0; self.playing = false; self.scr = false; self.lp = None; self.rate = 1.0; self.cut(); std::mem::replace(&mut self.pcm, pcm)
     }
-    pub fn len(&self) -> f64 { self.pcm.as_ref().map_or(0.0, |p| p.l.len() as f64) }
+    pub fn len(&self) -> f64 { self.pcm.as_ref().map_or(0.0, |p| p.len() as f64) }
     fn cut(&mut self) { self.jump = true; self.grains = false; }
     pub fn seek(&mut self, p: f64) { self.pos = p.clamp(0.0, (self.len() - 1.0).max(0.0)); self.cut(); if self.lp.is_some_and(|(s, e)| self.pos < s || self.pos >= e) { self.lp = None; } }
     pub fn shift(&mut self, d: f64) { self.pos = (self.pos + d).max(0.0); self.cut(); }
@@ -71,11 +78,10 @@ impl Player {
     #[inline] fn wrap(lp: Option<(f64, f64)>, k: isize) -> isize {
         match lp { Some((s, e)) if k as f64 >= e && (k as f64) < e + 4.0 * H as f64 => (s + (k as f64 - e) % (e - s)) as isize, _ => k }
     }
-    #[inline] fn at(p: &Pcm, lp: Option<(f64, f64)>, k: isize) -> S { let k = Self::wrap(lp, k); if k >= 0 && (k as usize) < p.l.len() { [p.l[k as usize], p.r[k as usize]] } else { [0.0; 2] } }
-    #[inline] fn hermite(ch: &[f32], p: f64) -> f32 {
-        let k = p.floor() as isize; let f = (p - k as f64) as f32; let g = |i: isize| if i >= 0 { ch.get(i as usize).copied().unwrap_or(0.0) } else { 0.0 };
-        let b = g(k); if f == 0.0 { return b; } let (a, c, d) = (g(k - 1), g(k + 1), g(k + 2));
-        let (c1, c2, c3) = ((c - a) / 2.0, a - 2.5 * b + 2.0 * c - d / 2.0, (d - a) / 2.0 + 1.5 * (b - c)); ((c3 * f + c2) * f + c1) * f + b
+    #[inline] fn at(p: &Pcm, lp: Option<(f64, f64)>, k: isize) -> S { p.at(Self::wrap(lp, k)) }
+    #[inline] fn hermite(pcm: &Pcm, p: f64) -> S {
+        let k = p.floor() as isize; let f = (p - k as f64) as f32; let y = pcm.at(k); if f == 0.0 { return y; } let (x, z, w) = (pcm.at(k - 1), pcm.at(k + 1), pcm.at(k + 2));
+        [0, 1].map(|i| { let (a, b, c, d) = (x[i], y[i], z[i], w[i]); let (c1, c2, c3) = ((c - a) / 2.0, a - 2.5 * b + 2.0 * c - d / 2.0, (d - a) / 2.0 + 1.5 * (b - c)); ((c3 * f + c2) * f + c1) * f + b })
     }
     /// Busca cerca de `base` el trozo que mejor continúa la onda que ya suena.
     fn best(&mut self, p: &Pcm, from: isize, base: isize) -> isize {
@@ -92,22 +98,24 @@ impl Player {
         let tv = if self.scr { ((self.target - self.pos) / 800.0).clamp(-10.0, 10.0) } else if self.playing { self.rate } else { 0.0 };
         self.v += (tv - self.v) * if self.scr { 0.005 } else { 0.02 }; if !self.scr && (tv - self.v).abs() < 1e-4 { self.v = tv; }
         let silent = self.v == 0.0 || (self.scr && self.v.abs() < 1e-3); if silent != self.silent { self.silent = silent; self.jump = true; }
+        // Si el pedazo aún no está, la aguja espera en su sitio en vez de saltárselo.
+        if let Some(f) = &p.far { self.beat = self.beat.wrapping_add(1); let k = self.pos.max(0.0) as usize; if self.jump || self.beat & 511 == 0 { f.touch(k); } let wait = !silent && !f.ready(k); if wait != self.wait { self.wait = wait; self.jump = true; } } else { self.wait = false; }
         let mut s = [0.0; 2];
-        if !silent {
+        if !silent && !self.wait {
             let g = self.keylock && !self.scr && self.playing && self.v == self.rate && (self.v - 1.0).abs() > 5e-4;
             if g != self.grains { self.grains = g; self.jump = true; self.gc = self.pos as isize; self.gp = self.gc - H as isize; self.i = 0; }
             if g {
                 if self.i >= H { self.gp = self.gc; self.gc = self.best(p, self.gp + H as isize, self.pos as isize); self.i = 0; }
                 let w = self.window[self.i]; let a = Self::at(p, self.lp, self.gp + (H + self.i) as isize); let b = Self::at(p, self.lp, self.gc + self.i as isize);
                 s = [a[0] * (1.0 - w) + b[0] * w, a[1] * (1.0 - w) + b[1] * w]; self.i += 1;
-            } else { s = [Self::hermite(&p.l, self.pos), Self::hermite(&p.r, self.pos)]; }
+            } else { s = Self::hermite(p, self.pos); }
         }
         // Anti-clic: absorbe cualquier salto brusco con una caída corta.
         if self.jump { self.o = [self.last[0] - s[0], self.last[1] - s[1]]; self.jump = false; }
         for c in 0..2 { s[c] += self.o[c]; self.o[c] *= 0.992; if self.o[c].abs() < 1e-9 { self.o[c] = 0.0; } } self.last = s;
-        self.pos += self.v;
+        if !self.wait { self.pos += self.v; }
         if let Some((a, e)) = self.lp && !self.scr && self.pos >= e { self.pos = a + (self.pos - a) % (e - a); if !self.grains { self.jump = true; } }
-        self.pos = self.pos.max(0.0); let n = p.l.len() as f64; if self.pos >= n && self.playing && !self.scr { self.pos = n; self.playing = false; self.ended = true; }
+        self.pos = self.pos.max(0.0); let n = p.len() as f64; if self.pos >= n && self.playing && !self.scr { self.pos = n; self.playing = false; self.ended = true; }
         s
     }
 }

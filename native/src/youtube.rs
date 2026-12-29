@@ -16,10 +16,6 @@ pub struct Video {
     pub channel: String,
     /// Segundos; 0 si no se sabe.
     pub dur: u32,
-    /// Publicado con licencia Creative Commons.
-    pub free: bool,
-    /// Versión original, no una versión de otra persona.
-    pub orig: bool,
 }
 
 pub struct Link {
@@ -28,7 +24,15 @@ pub struct Link {
     pub ticket: u64,
 }
 
-type SearchResult = (u64, String, Result<Vec<Video>, String>);
+/// Cuántos resultados se piden en cada tanda.
+pub const PAGE: usize = 50;
+
+struct Answer {
+    serial: u64,
+    query: String,
+    start: usize,
+    result: Result<Vec<Video>, String>,
+}
 
 pub struct Youtube {
     pub query: String,
@@ -37,12 +41,19 @@ pub struct Youtube {
     pub pending: Option<Link>,
     pub note: String,
     pub busy: bool,
+    /// YouTube puede dar más resultados debajo de los que ya se ven.
+    pub more: bool,
+    pub more_busy: bool,
+    /// Último fallo al pedir más resultados; vacío si todo bien.
+    pub more_note: String,
     #[cfg(not(target_os = "android"))]
     pub jobs: HashMap<String, Job>,
     links: HashMap<String, PathBuf>,
     cache: VecDeque<(String, Instant, Vec<Video>)>,
     serial: u64,
-    results: (mpsc::Sender<SearchResult>, mpsc::Receiver<SearchResult>),
+    asked: String,
+    offset: usize,
+    results: (mpsc::Sender<Answer>, mpsc::Receiver<Answer>),
 }
 
 impl Youtube {
@@ -58,11 +69,16 @@ impl Youtube {
             pending: None,
             note: String::new(),
             busy: false,
+            more: false,
+            more_busy: false,
+            more_note: String::new(),
             #[cfg(not(target_os = "android"))]
             jobs: HashMap::new(),
             links,
             cache: VecDeque::new(),
             serial: 0,
+            asked: String::new(),
+            offset: 0,
             results: mpsc::channel(),
         }
     }
@@ -88,6 +104,11 @@ impl Youtube {
     pub fn show_video(&mut self, id: String, local_title: Option<String>) {
         self.serial += 1;
         self.busy = false;
+        self.more = false;
+        self.more_busy = false;
+        self.more_note.clear();
+        self.asked.clear();
+        self.offset = 0;
         self.rows = vec![Video {
             title: local_title.unwrap_or_else(|| "Vídeo de YouTube".into()),
             id: id.clone(),
@@ -97,52 +118,110 @@ impl Youtube {
         self.note = String::new();
     }
 
-    pub fn begin_search(&mut self, query: String, search: impl FnOnce(&str, &str) -> Result<Vec<Video>, String> + Send + 'static, wake: impl FnOnce() + Send + 'static) {
+    pub fn begin_search(&mut self, query: String, search: impl FnOnce(&str, &str, usize) -> Result<Vec<Video>, String> + Send + 'static, wake: impl FnOnce() + Send + 'static) {
         self.serial += 1;
+        self.more_busy = false;
+        self.more_note.clear();
+        self.asked = query.clone();
         self.cache.retain(|(_, time, _)| time.elapsed() < Duration::from_secs(300));
         if let Some((_, _, cached)) = self.cache.iter().find(|(q, _, _)| q == &query) {
             self.rows = cached.clone();
+            self.offset = self.rows.len();
+            self.more = self.rows.len() >= PAGE;
             self.busy = false;
             self.note = result_note(&self.rows).into();
             return;
         }
 
         self.rows.clear();
+        self.offset = 0;
+        self.more = false;
         self.busy = true;
         self.note = "Buscando…".into();
         let serial = self.serial;
         let tx = self.results.0.clone();
         let key = self.key.trim().to_owned();
         std::thread::spawn(move || {
-            let value = search(&query, &key);
-            let _ = tx.send((serial, query, value));
+            let result = search(&query, &key, 0);
+            let _ = tx.send(Answer { serial, query, start: 0, result });
+            wake();
+        });
+    }
+
+    /// Pide la siguiente tanda de resultados sin borrar los que ya se ven.
+    pub fn load_more(&mut self, search: impl FnOnce(&str, &str, usize) -> Result<Vec<Video>, String> + Send + 'static, wake: impl FnOnce() + Send + 'static) {
+        if self.busy || self.more_busy || !self.more || self.rows.is_empty() {
+            return;
+        }
+        let query = self.asked.clone();
+        let key = self.key.trim().to_owned();
+        let start = self.offset.max(self.rows.len());
+        self.more_busy = true;
+        self.more_note.clear();
+        let serial = self.serial;
+        let tx = self.results.0.clone();
+        std::thread::spawn(move || {
+            let result = search(&query, &key, start);
+            let _ = tx.send(Answer { serial, query, start, result });
             wake();
         });
     }
 
     pub fn poll(&mut self) {
-        while let Ok((serial, query, result)) = self.results.1.try_recv() {
-            if serial != self.serial {
+        while let Ok(answer) = self.results.1.try_recv() {
+            if answer.serial != self.serial {
                 continue;
             }
-            self.busy = false;
-            match result {
-                Ok(rows) => {
-                    self.note = result_note(&rows).into();
-                    self.cache.push_back((query, Instant::now(), rows.clone()));
-                    if self.cache.len() > 20 {
-                        self.cache.pop_front();
+            if answer.start == 0 {
+                self.busy = false;
+                self.more_busy = false;
+                match answer.result {
+                    Ok(rows) => {
+                        self.offset = rows.len();
+                        self.more = rows.len() >= PAGE;
+                        self.more_note.clear();
+                        self.note = result_note(&rows).into();
+                        self.cache.push_back((answer.query, Instant::now(), rows.clone()));
+                        if self.cache.len() > 20 {
+                            self.cache.pop_front();
+                        }
+                        self.rows = rows;
                     }
-                    self.rows = rows;
+                    Err(error) => {
+                        self.more = false;
+                        self.offset = 0;
+                        self.note = error;
+                    }
                 }
-                Err(error) => self.note = error,
+            } else {
+                self.more_busy = false;
+                match answer.result {
+                    Ok(rows) => {
+                        let got = rows.len();
+                        self.offset = answer.start + got;
+                        self.more = got >= PAGE;
+                        self.more_note.clear();
+                        for v in rows {
+                            if !self.rows.iter().any(|o| o.id == v.id) {
+                                self.rows.push(v);
+                            }
+                        }
+                        if let Some((_, _, cached)) = self.cache.iter_mut().rev().find(|(q, _, _)| q == &answer.query) {
+                            *cached = self.rows.clone();
+                        }
+                    }
+                    Err(error) => self.more_note = error,
+                }
             }
         }
     }
 }
 
 fn result_note(rows: &[Video]) -> &'static str {
-    if rows.is_empty() { "Sin resultados." } else if cfg!(target_os = "android") { "Toca A o B para cargar la canción en ese plato." } else { "Arrastra una canción a un plato." }
+    if rows.is_empty() { "Sin resultados." }
+    else if cfg!(target_os = "android") { if rows.len() >= PAGE { "Toca A o B para cargar la canción. Baja para ver más." } else { "Toca A o B para cargar la canción en ese plato." } }
+    else if rows.len() >= PAGE { "Arrastra una canción a un plato. Baja para ver más." }
+    else { "Arrastra una canción a un plato." }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -187,7 +266,7 @@ pub fn parse_rows(text: &str) -> Result<Vec<Video>, String> {
     struct Row { id: String, title: String, channel: String, dur: u32 }
     let rows: Vec<Row> = serde_json::from_str(text).map_err(|_| "YouTube devolvió resultados que no se pueden leer.".to_owned())?;
     Ok(rows.into_iter().filter(|r| valid_id(&r.id))
-        .map(|r| Video { id: r.id, title: r.title, channel: r.channel, dur: r.dur, free: true, orig: false }).filter(is_song).collect())
+        .map(|r| Video { id: r.id, title: r.title, channel: r.channel, dur: r.dur }).collect())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -198,13 +277,11 @@ mod desktop {
     use super::*;
     use crate::app::To;
     use std::{io::{BufRead, BufReader, Read}, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}}};
-    /// Un plato guarda la canción entera en memoria: media hora es el tope razonable.
-    const LONGEST: u32 = 1800;
     const MISSING: &str = "Falta yt-dlp. Instálalo para usar YouTube.";
 
     #[derive(Deserialize)]
-    struct Item { id: String, title: Option<String>, channel: Option<String>, uploader: Option<String>, duration: Option<f64>, license: Option<String> }
-    impl Item { fn video(self, free: bool) -> Video { Video { orig: false, free: free || self.license.is_some_and(|l| l.contains("Creative Commons")), title: self.title.map(|t| readable(&t)).filter(|t| !t.is_empty()).unwrap_or_else(|| self.id.clone()), id: self.id, channel: self.channel.or(self.uploader).map(|c| readable(&c)).unwrap_or_default(), dur: self.duration.unwrap_or(0.0) as u32 } } }
+    struct Item { id: String, title: Option<String>, channel: Option<String>, uploader: Option<String>, duration: Option<f64> }
+    impl Item { fn video(self) -> Video { Video { title: self.title.map(|t| readable(&t)).filter(|t| !t.is_empty()).unwrap_or_else(|| self.id.clone()), id: self.id, channel: self.channel.or(self.uploader).map(|c| readable(&c)).unwrap_or_default(), dur: self.duration.unwrap_or(0.0) as u32 } } }
     #[derive(Deserialize)]
     struct Page { entries: Vec<Option<Item>> }
 
@@ -220,42 +297,41 @@ mod desktop {
         #[cfg(windows)] std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
         c.args(["--ignore-config", "--no-warnings", "--socket-timeout", "10"]).stdin(Stdio::null()); c
     }
-    fn list(input: &str, n: &str, free: bool) -> Result<Vec<Video>, String> {
-        let out = tool().args(["--simulate", "--flat-playlist", "--playlist-end", n, "-J", "--", input]).output().map_err(|_| MISSING.to_owned())?;
+    fn list(input: &str, start: usize, count: usize) -> Result<Vec<Video>, String> {
+        let mut c = tool();
+        c.args(["--simulate", "--flat-playlist", "--playlist-end", &(start + count).to_string()]);
+        if start > 0 { c.args(["--playlist-start", &(start + 1).to_string()]); }
+        let out = c.args(["-J", "--", input]).output().map_err(|_| MISSING.to_owned())?;
         if !out.status.success() { return Err(if online() { "YouTube no respondió. Inténtalo de nuevo en un momento." } else { OFFLINE }.into()); }
         let page: Page = serde_json::from_slice(&out.stdout).map_err(|_| "YouTube devolvió resultados que no se pueden leer.".to_owned())?;
-        Ok(page.entries.into_iter().flatten().filter(|v| valid_id(&v.id)).map(|v| v.video(free)).collect())
+        Ok(page.entries.into_iter().flatten().filter(|v| valid_id(&v.id)).map(|v| v.video()).collect())
     }
-    /// Busca a la vez las canciones originales y las de licencia libre; el panel enseña unas u otras.
-    /// Cualquiera de las dos se puede cargar: las originales también se bajan con yt-dlp.
-    pub fn search_with_ytdlp(query: &str, _: &str) -> Result<Vec<Video>, String> {
-        let page = |sp: &str| { let mut url = Url::parse("https://www.youtube.com/results").expect("URL fija"); url.query_pairs_mut().append_pair("search_query", query).append_pair("sp", sp); url.to_string() };
-        // YouTube Music dice cuáles son las canciones, aunque sin artista ni duración: de ahí solo se usa el identificador.
-        let mut music = Url::parse("https://music.youtube.com/search").expect("URL fija"); music.query_pairs_mut().append_pair("q", query); music.set_fragment(Some("songs"));
-        // «Provided to YouTube» es lo que escriben las discográficas. Los dos filtros son Creative Commons de 4 a 20 minutos y de menos de 4.
-        let from = [(format!("ytsearch20:{query} \"Provided to YouTube\""), false), (format!("ytsearch15:{query} official audio"), false), (format!("ytsearch15:{query}"), false), (music.to_string(), false), (page("EgQYAzAB"), true), (page("EgQYATAB"), true)];
-        let mut got: Vec<Result<Vec<Video>, String>> = std::thread::scope(|s| { let jobs: Vec<_> = from.iter().map(|(term, free)| s.spawn(move || list(term, "20", *free))).collect(); jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("La búsqueda falló.".into()))).collect() });
-        if got.iter().all(|r| r.is_err()) { return got.swap_remove(0); }
-        let mut got = got.into_iter().map(|r| r.unwrap_or_default()); let mut next = || got.next().unwrap_or_default(); let label = next(); let mut wide = next(); wide.extend(next()); let songs: Vec<String> = next().into_iter().map(|v| v.id).collect(); let mut free = next(); free.extend(next());
-        Ok(super::sort_songs(query, label, wide, &songs, free))
+    /// Busca en YouTube tal cual: mismos resultados, en el mismo orden y por tandas.
+    pub fn search_with_ytdlp(query: &str, _: &str, start: usize) -> Result<Vec<Video>, String> {
+        list(&format!("ytsearchall:{query}"), start, PAGE)
     }
     /// Datos de un enlace. Si YouTube no contesta, al menos se puede enlazar un archivo.
     pub fn look_up(id: &str) -> Video {
-        tool().args(["--simulate", "--no-playlist", "--ignore-no-formats-error", "-J", "--"]).arg(format!("https://www.youtube.com/watch?v={id}")).output().ok().and_then(|o| serde_json::from_slice::<Item>(&o.stdout).ok()).filter(|v| v.id == id).map(|v| v.video(false))
+        tool().args(["--simulate", "--no-playlist", "--ignore-no-formats-error", "-J", "--"]).arg(format!("https://www.youtube.com/watch?v={id}")).output().ok().and_then(|o| serde_json::from_slice::<Item>(&o.stdout).ok()).filter(|v| v.id == id).map(|v| v.video())
             .unwrap_or_else(|| Video { id: id.into(), title: "Vídeo de YouTube".into(), ..Default::default() })
     }
 
-    pub struct Job { pub video: Video, pub to: To, part: Arc<AtomicU32>, stop: Arc<AtomicBool>, done: mpsc::Receiver<Result<PathBuf, String>> }
-    impl Job { pub fn part(&self) -> f32 { (self.part.load(Relaxed) as f32 / 1000.0).min(1.0) } }
+    pub struct Job { pub video: Video, pub to: To, part: Arc<AtomicU32>, stop: Arc<AtomicBool>, done: mpsc::Receiver<Result<PathBuf, String>>, /// Lo que ya se puede ir tocando mientras baja.
+        live: Live, pub started: bool }
+    /// Archivo que va creciendo, el definitivo, y si ya está completo.
+    type Live = Arc<std::sync::Mutex<Option<(PathBuf, PathBuf, Arc<AtomicBool>)>>>;
+    impl Job { pub fn part(&self) -> f32 { (self.part.load(Relaxed) as f32 / 1000.0).min(1.0) }
+        /// Lo bajado hasta ahora, cuando ya hay para empezar.
+        pub fn ready(&self) -> Option<(PathBuf, PathBuf, Arc<AtomicBool>)> { self.live.lock().unwrap().clone() } }
     #[derive(Deserialize)]
     struct Got { filepath: PathBuf, title: Option<String>, channel: Option<String>, license: Option<String> }
 
     fn download(v: &Video, dir: &Path, mp4: bool, part: &AtomicU32, stop: &AtomicBool) -> Result<PathBuf, String> {
-        if v.dur > LONGEST { return Err("dura más de media hora".into()); } fs::create_dir_all(dir).map_err(|e| e.to_string())?; let url = format!("https://www.youtube.com/watch?v={}", v.id);
-        // Se baja cualquier canción; solo se limita la duración y se descartan los directos.
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?; let url = format!("https://www.youtube.com/watch?v={}", v.id);
+        // Se baja cualquier canción o mezcla, dure lo que dure; solo se descartan los directos. En las largas la imagen baja a 720, que es a lo que se enseña.
         // Sin ffmpeg no se puede convertir ni unir: se toma lo que YouTube ya da en un solo archivo.
-        let ffmpeg = crate::film::works(&crate::film::ffmpeg()); let kind: &[&str] = match (mp4, ffmpeg) { (false, true) => &["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0"], (false, false) => &["-f", "bestaudio[ext=m4a]/best[ext=mp4]"], (true, true) => &["-f", "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]", "--merge-output-format", "mp4"], (true, false) => &["-f", "b[ext=mp4]"] };
-        let mut child = tool().args(["--no-playlist", "--newline", "--progress", "--progress-template", "download:PARTE %(progress._percent_str)s", "--match-filters", &format!("duration<=?{LONGEST} & !is_live"), "--no-mtime", "-o", "%(title).120B [%(id)s].%(ext)s", "--print", "after_move:%(.{filepath,title,channel,license})j", "-P"]).arg(dir).args(kind).args(Some(crate::film::ffmpeg()).filter(|p| p.is_absolute()).map(|p| format!("--ffmpeg-location={}", p.display()))).arg("--").arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| MISSING.to_owned())?;
+        let ffmpeg = crate::film::works(&crate::film::ffmpeg()); let kind: &[&str] = match (mp4, ffmpeg) { (false, true) => &["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0"], (false, false) => &["-f", "bestaudio[ext=m4a]/best[ext=mp4]"], (true, true) if v.dur > 1800 => &["-f", "bv*[vcodec^=avc1][height<=720]+ba[ext=m4a]/b[ext=mp4]", "--merge-output-format", "mp4"], (true, true) => &["-f", "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]", "--merge-output-format", "mp4"], (true, false) => &["-f", "b[ext=mp4]"] };
+        let mut child = tool().args(["--no-playlist", "--newline", "--progress", "--progress-template", "download:PARTE %(progress._percent_str)s", "--match-filters", "!is_live", "--no-mtime", "-o", "%(title).120B [%(id)s].%(ext)s", "--print", "after_move:%(.{filepath,title,channel,license})j", "-P"]).arg(dir).args(kind).args(Some(crate::film::ffmpeg()).filter(|p| p.is_absolute()).map(|p| format!("--ffmpeg-location={}", p.display()))).arg("--").arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| MISSING.to_owned())?;
         let (tx, rx) = mpsc::channel::<String>(); let pipes: [Box<dyn Read + Send>; 2] = [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
         for p in pipes { let tx = tx.clone(); std::thread::spawn(move || { for l in BufReader::new(p).split(b'\n').map_while(Result::ok) { let _ = tx.send(String::from_utf8_lossy(&l).trim().to_owned()); } }); } drop(tx);
         let (mut got, mut bad) = (None, None);
@@ -269,6 +345,34 @@ mod desktop {
         let ok = child.wait().is_ok_and(|s| s.success()); if let Some(b) = bad { eprintln!("yt-dlp: {b}"); }
         match got { Some(g) if ok && g.filepath.is_file() => { credit(dir, &g, &url); Ok(g.filepath) } _ if ok => Err("no se pudo bajar. Prueba otra vez o actualiza yt-dlp".into()), _ => Err("no se pudo bajar. Prueba otra vez o actualiza yt-dlp".into()) }
     }
+    /// Nombre de archivo que vale en los tres sistemas.
+    fn safe(s: &str) -> String { let s: String = s.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).take(100).collect(); let s = s.trim().trim_start_matches('.').trim(); if s.is_empty() { "Canción".into() } else { s.into() } }
+    /// Baja el sonido y lo convierte a MP3 sobre la marcha, para tocarlo sin esperar al final. `None`: no se pudo empezar y hay que bajarla como siempre.
+    fn play_while(v: &Video, dir: &Path, part: &AtomicU32, stop: &AtomicBool, live: &Live) -> Option<Result<PathBuf, String>> {
+        const ENOUGH: u64 = 300_000; if !crate::film::works(&crate::film::ffmpeg()) { return None; } fs::create_dir_all(dir).ok()?; let url = format!("https://www.youtube.com/watch?v={}", v.id);
+        let last = dir.join(format!("{} [{}].mp3", safe(&v.title), v.id)); let tmp = dir.join(format!("bajando [{}].mp3.part", v.id)); let _ = fs::remove_file(&tmp);
+        let mut get = tool().args(["--no-playlist", "--newline", "--progress", "--progress-template", "download:PARTE %(progress._percent_str)s", "--match-filters", "!is_live", "-f", "bestaudio/best", "-o", "-", "--"]).arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+        let sound = get.stdout.take().unwrap(); let notes = get.stderr.take().unwrap(); let mut ff = Command::new(crate::film::ffmpeg()); #[cfg(windows)] std::os::windows::process::CommandExt::creation_flags(&mut ff, 0x0800_0000);
+        let Ok(mut mp3) = ff.args(["-v", "error", "-y", "-i", "pipe:0", "-vn", "-c:a", "libmp3lame"]).args(if v.dur > 3600 { ["-b:a", "192k"] } else { ["-q:a", "0"] }).args(["-flush_packets", "1", "-f", "mp3"]).arg(&tmp).stdin(Stdio::from(sound)).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { let _ = get.kill(); let _ = get.wait(); return None };
+        let (tx, rx) = mpsc::channel::<String>(); std::thread::spawn(move || { for l in BufReader::new(notes).split(b'\n').map_while(Result::ok) { let _ = tx.send(String::from_utf8_lossy(&l).trim().to_owned()); } });
+        let done = Arc::new(AtomicBool::new(false)); let mut given = false; let mut code = None;
+        while code.is_none() {
+            // Al cancelar, lo que ya sonaba se queda con lo que llegó a bajar.
+            if stop.load(Relaxed) { let _ = get.kill(); let _ = mp3.kill(); let _ = get.wait(); let _ = mp3.wait(); done.store(true, std::sync::atomic::Ordering::Release); let _ = fs::remove_file(&tmp); return Some(Err(String::new())); }
+            while let Ok(l) = rx.try_recv() { if let Some(p) = l.strip_prefix("PARTE ") { if let Ok(p) = p.trim().trim_end_matches('%').parse::<f32>() { part.store((p * 10.0) as u32, Relaxed); } } else if l.starts_with("ERROR") { eprintln!("yt-dlp: {l}"); } }
+            if !given && fs::metadata(&tmp).is_ok_and(|m| m.len() >= ENOUGH) { given = true; *live.lock().unwrap() = Some((tmp.clone(), last.clone(), done.clone())); }
+            code = mp3.try_wait().ok().flatten(); if code.is_none() { std::thread::sleep(Duration::from_millis(80)); }
+        }
+        let ok = get.wait().is_ok_and(|s| s.success()) && code.is_some_and(|c| c.success()) && fs::metadata(&tmp).is_ok_and(|m| m.len() > 1000); done.store(true, std::sync::atomic::Ordering::Release);
+        if ok && fs::rename(&tmp, &last).is_ok() { credit(dir, &Got { filepath: last.clone(), title: Some(v.title.clone()), channel: Some(v.channel.clone()), license: None }, &url); return Some(Ok(last)); }
+        let _ = fs::remove_file(&tmp); if given { Some(Err("la descarga se cortó. Prueba otra vez".into())) } else { None }
+    }
+    /// HZ404_YTDLP tiene que ser un yt-dlp de mentira que dé un sonido de más de media hora.
+    #[cfg(test)]
+    #[test] fn baja_mezclas_de_horas() {
+        if std::env::var_os("HZ404_FALSO").is_none() { return; } let dir = std::env::temp_dir().join(format!("hz404-larga-{}", std::process::id())); let v = Video { id: "xA_bcdE012-".into(), title: "Mezcla".into(), dur: 7200, ..Default::default() }; let live = Live::default();
+        let r = play_while(&v, &dir, &AtomicU32::new(0), &AtomicBool::new(false), &live).unwrap(); assert!(live.lock().unwrap().is_some()); assert!(r.unwrap().is_file()); fs::remove_dir_all(dir).unwrap();
+    }
     /// Quita los trozos de una descarga cancelada.
     fn clean(dir: &Path, id: &str) { for e in fs::read_dir(dir).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.contains(&format!("[{id}]")) && (n.ends_with(".part") || n.ends_with(".ytdl")) { let _ = fs::remove_file(e.path()); } } }
     /// La licencia pide citar al autor: queda apuntado junto a los archivos.
@@ -276,8 +380,8 @@ mod desktop {
 
     impl Youtube {
         pub fn fetch(&mut self, video: Video, dir: PathBuf, mp4: bool, to: To) {
-            if let Some(j) = self.jobs.get_mut(&video.id) { j.to = to; return; } let (part, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false))); let (tx, done) = mpsc::channel(); let (p, s, v) = (part.clone(), stop.clone(), video.clone());
-            std::thread::spawn(move || { let _ = tx.send(download(&v, &dir, mp4, &p, &s)); }); self.jobs.insert(video.id.clone(), Job { video, to, part, stop, done });
+            if let Some(j) = self.jobs.get_mut(&video.id) { j.to = to; return; } let (part, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false))); let (tx, done) = mpsc::channel(); let (p, s, v) = (part.clone(), stop.clone(), video.clone()); let live = Live::default(); let (l, now) = (live.clone(), matches!(to, To::Deck(..)) && !mp4);
+            std::thread::spawn(move || { let r = if now { play_while(&v, &dir, &p, &s, &l) } else { None }; let _ = tx.send(r.unwrap_or_else(|| download(&v, &dir, mp4, &p, &s))); }); self.jobs.insert(video.id.clone(), Job { video, to, part, stop, done, live, started: false });
         }
         pub fn cancel(&self, id: &str) { if let Some(j) = self.jobs.get(id) { j.stop.store(true, Relaxed); } }
         pub fn finished(&mut self) -> Vec<(Job, Result<PathBuf, String>)> {
@@ -286,56 +390,16 @@ mod desktop {
     }
 }
 
-/// Minúsculas sin acentos ni signos.
-#[cfg(not(target_os = "android"))]
-fn words(s: &str) -> Vec<String> {
-    let s: String = s.to_lowercase().chars().map(|c| match c { 'á' | 'à' | 'ä' | 'â' => 'a', 'é' | 'è' | 'ë' | 'ê' => 'e', 'í' | 'ì' | 'ï' | 'î' => 'i', 'ó' | 'ò' | 'ö' | 'ô' => 'o', 'ú' | 'ù' | 'ü' | 'û' => 'u', 'ñ' => 'n', c => c }).collect();
-    s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
-}
-/// Originales primero, de la más segura a la menos, y después las libres. `label`: lo que dan las discográficas; `songs`: lo que YouTube Music llama canción.
-#[cfg(not(target_os = "android"))]
-fn sort_songs(query: &str, label: Vec<Video>, wide: Vec<Video>, songs: &[String], free: Vec<Video>) -> Vec<Video> {
-    const ALTERED: [&str; 28] = ["cover", "covers", "karaoke", "instrumental", "remix", "remixed", "mashup", "nightcore", "slowed", "sped", "8d", "live", "vivo", "tribute", "tributo", "lyrics", "lyric", "letra", "sub", "subtitulado", "traducida", "tutorial", "acapella", "acoustic", "acustico", "reverb", "bootleg", "edit"];
-    let asked = words(query); let labels = label.len(); let mut all: Vec<(i32, Video)> = vec![];
-    for (i, mut v) in label.into_iter().chain(wide).enumerate() {
-        if !is_song(&v) || all.iter().any(|(_, o)| o.id == v.id) { continue; }
-        let title = words(&v.title); if title.iter().any(|w| ALTERED.contains(&w.as_str()) && !asked.contains(w)) { continue; }
-        let mut by = words(&v.channel).concat(); for tail in ["topic", "vevo", "oficial", "official"] { if let Some(b) = by.strip_suffix(tail) { by = b.into(); } }
-        let known = songs.contains(&v.id); let artist = by.len() > 2 && (asked.concat().contains(&by) || title.concat().contains(&by));
-        if !(known || artist) { continue; } let whole = asked.iter().all(|w| title.contains(w) || by.contains(w.as_str()));
-        v.orig = true; all.push((known as i32 * 3 + artist as i32 * 4 + whole as i32 * 4 + (i < labels) as i32 * 2, v));
-    }
-    all.sort_by_key(|(n, _)| std::cmp::Reverse(*n)); let mut rows: Vec<Video> = all.into_iter().map(|(_, v)| v).collect();
-    for v in free { if !is_song(&v) { continue; } if let Some(o) = rows.iter_mut().find(|o| o.id == v.id) { o.free = true; } else { rows.push(v); } }
-    rows
-}
-
-/// ¿Es una canción suelta? Fuera sesiones largas, clips, conciertos, entrevistas, reacciones y noticias.
-pub fn is_song(v: &Video) -> bool {
-    const WORDS: [&str; 47] = ["concert", "concierto", "tour", "reaction", "reacts", "reacción", "reacciona", "interview", "entrevista", "documentary", "documental", "tutorial", "review", "news", "noticias", "trailer", "teaser", "vlog", "vlogs", "episode", "episodio", "podcast", "parody", "parodia", "reversed", "reversings", "diary", "ytph", "unboxing", "gameplay", "explained", "meets", "millonaria", "biografía", "biography", "bathroom", "nonstop", "hiding", "arrest", "truth", "mansion", "married", "couple", "tracklist", "compilation", "recopilación", "infiltre"];
-    const PARTS: [&str; 29] = ["mix 20", "mixtape", "music for ", "música para ", "best of ", "(live", "[live", " - live", "live at ", "live from ", "live performance", "live show", "live en ", "en vivo", "full album", "álbum completo", "how to ", "non stop", "non-stop", "type beat", "behind the", "making of", "por qué", "continuous mix", "for travel", "ao vivo", "final del show", "top 10", "real reason"];
-    let t = v.title.to_lowercase(); (60..=600).contains(&v.dur) && !t.contains(['?', '¿']) && !t.ends_with(" live") && !PARTS.iter().any(|p| t.contains(p)) && !t.split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn deja_canciones_y_quita_videos() {
-        let song = |t: &str, dur| is_song(&Video { title: t.into(), dur, ..Default::default() });
-        for (t, d) in [("Baby", 215), ("Justin Bieber - Changes ( Music Audio 2020)", 270), ("Aventura, Bad Bunny - Volví (Letra/Lyrics)", 232), ("Tyree - House Music Is My Life (Hip House Remix)", 354), ("LA CUMBIA POTOSINA ((LIMPIA)) 2025 GRUPO JUJUY", 289), ("Live Your Life", 338), ("Bad Bunny - Caile (Instrumental)", 273)] { assert!(song(t, d), "{t}"); }
-        for (t, d) in [("Justin & Hailey Bieber | House Tour UPDATED", 556), ("Was Justin Bieber Really a Victim of Diddy? The Shocking Truth", 608), ("Justin Bieber Live at Jingle Ball | Atlanta", 245), ("Me infiltre al Concierto de BAD BUNNY", 930), ("Justin Bieber- Baby (COVER)", 21), ("Deep House Mix 2025", 3600), ("Best Deep House Mix 2026 Night Drive Music", 506), ("The BEST Deep House Music For UNWINDING By The Ocean", 280), ("¿Cómo Bad Bunny conquistó el mundo?", 288), ("Bad Bunny Callaíta (Live) Mexico City", 300), ("True Jackson Meets Justin Bieber!", 426)] { assert!(!song(t, d), "{t}"); }
-    }
-
-    #[cfg(not(target_os = "android"))]
-    #[test]
-    fn pone_delante_las_originales() {
-        let v = |id: &str, t: &str, c: &str| Video { id: id.into(), title: t.into(), channel: c.into(), dur: 200, ..Default::default() };
-        let rows = sort_songs("bad bunny titi me pregunto", vec![v("otra", "Me Porto Bonito", "Bad Bunny"), v("copia", "Titi Me Pregunto", "Release - Topic"), v("buena", "Tití Me Preguntó", "Bad Bunny")],
-            vec![v("remix", "Bad Bunny - Tití Me Preguntó (Remix)", "Bad Bunny"), v("letra", "Bad Bunny - Tití Me Preguntó (Letra)", "Letras"), v("buena", "Tití Me Preguntó", "Bad Bunny")], &["buena".into(), "copia".into()], vec![Video { free: true, ..v("libre", "Titi me pregunto cover", "Alguien") }]);
-        assert_eq!(rows[0].id, "buena"); assert!(rows.iter().all(|v| v.id != "remix" && v.id != "letra")); let l = rows.last().unwrap(); assert!(l.id == "libre" && l.free && !l.orig);
-        assert_eq!(sort_songs("gasolina remix", vec![], vec![v("r", "Gasolina (Remix)", "Daddy Yankee")], &["r".into()], vec![]).len(), 1);
+    fn muestra_los_resultados_de_youtube_tal_cual() {
+        let rows = parse_rows(r#"[{"id":"xA_bcdE012-","title":"Corta","channel":"Canal","dur":21},{"id":"yyB_cdeF345","title":"Larga (Live)","channel":"Otro","dur":1500}]"#).unwrap();
+        assert_eq!(rows.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["xA_bcdE012-", "yyB_cdeF345"]);
+        assert_eq!(rows[1].title, "Larga (Live)");
+        assert_eq!(rows[1].dur, 1500);
     }
 
     #[test]
@@ -378,14 +442,52 @@ mod tests {
         let query = "Pista de prueba".to_owned();
         let id = "xA_bcdE012-".to_owned();
         let (tx, rx) = mpsc::channel();
-        youtube.begin_search(query.clone(), move |_, _| Ok(vec![Video {
+        youtube.begin_search(query.clone(), move |_, _, _| Ok(vec![Video {
             id, title: "Pista".into(), channel: "Canal".into(), ..Default::default()
         }]), move || { let _ = tx.send(()); });
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         youtube.poll();
         assert!(!youtube.busy);
-        youtube.begin_search(query, |_, _| unreachable!("la búsqueda ya está en caché"), || {});
+        youtube.begin_search(query, |_, _, _| unreachable!("la búsqueda ya está en caché"), || {});
         assert!(!youtube.busy);
         assert_eq!(youtube.rows[0].title, "Pista");
+    }
+
+    #[test]
+    fn carga_mas_resultados_sin_repetir() {
+        let list = |from: usize, to: usize| -> Vec<Video> {
+            (from..to).map(|i| Video { id: format!("v{i}"), title: format!("Pista {i}"), ..Default::default() }).collect()
+        };
+        let mut youtube = Youtube::new(Path::new(""));
+        let (tx, rx) = mpsc::channel();
+        youtube.begin_search("q".into(), {
+            let first = list(0, PAGE);
+            move |_, _, start| { assert_eq!(start, 0); Ok(first) }
+        }, move || { let _ = tx.send(()); });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        youtube.poll();
+        assert!(youtube.more && !youtube.more_busy);
+        assert_eq!(youtube.rows.len(), PAGE);
+
+        let (tx, rx) = mpsc::channel();
+        youtube.load_more(move |_, _, start| {
+            assert_eq!(start, PAGE);
+            let mut rows = list(PAGE, PAGE * 2);
+            rows.insert(0, Video { id: "v45".into(), title: "Repetida".into(), ..Default::default() });
+            rows.pop();
+            Ok(rows)
+        }, move || { let _ = tx.send(()); });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        youtube.poll();
+        assert!(youtube.more && !youtube.more_busy);
+        assert_eq!(youtube.rows.len(), PAGE * 2 - 1);
+        assert!(youtube.rows.iter().filter(|v| v.id == "v45").count() == 1);
+
+        let (tx, rx) = mpsc::channel();
+        youtube.load_more(move |_, _, start| { assert_eq!(start, PAGE * 2); Ok(list(100, 110)) }, move || { let _ = tx.send(()); });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        youtube.poll();
+        assert!(!youtube.more && !youtube.more_busy);
+        assert_eq!(youtube.rows.len(), PAGE * 2 - 1 + 10);
     }
 }

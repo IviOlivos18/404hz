@@ -119,7 +119,8 @@ impl App {
     /// Lo que el teléfono ve de YouTube: solo lo que se puede cargar desde ahí.
     fn phone_youtube(&self, net: Option<bool>) -> String {
         let rows: Vec<Value> = self.x.yt.rows.iter().map(|v| { let own = self.youtube_track(v).is_some(); json!({ "id": v.id, "title": v.title, "artist": v.channel, "dur": v.dur, "own": own, "part": self.x.yt.jobs.get(&v.id).map(|j| (j.part() * 100.0) as u32) }) }).collect();
-        let note = if self.x.yt.busy { "Buscando…" } else if rows.is_empty() { &self.x.yt.note } else { "" }; json!({ "note": note, "rows": rows, "net": net, "busy": self.x.yt.busy }).to_string()
+        let note = if self.x.yt.busy { "Buscando…" } else if rows.is_empty() { &self.x.yt.note } else if !self.x.yt.more_note.is_empty() { &self.x.yt.more_note } else { "" };
+        json!({ "note": note, "rows": rows, "net": net, "busy": self.x.yt.busy, "more": self.x.yt.more, "more_busy": self.x.yt.more_busy }).to_string()
     }
     /// Carpetas de arriba del todo: fijadas, propias y las del equipo.
     fn phone_roots(&self) -> Vec<(String, PathBuf)> { let mut v: Vec<(String, PathBuf)> = vec![]; let named = |p: &PathBuf| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p.clone()); for (n, p) in self.store.pins.iter().chain(&self.store.roots).map(named).chain(self.roots.iter().cloned()) { if p.parent().is_some() && !v.iter().any(|x| x.1 == p) { v.push((n, p)); } } v }
@@ -152,13 +153,14 @@ impl App {
                 ("list", ..) => self.phone_list(&mut p, &m, ctx), ("net", ..) => { p.net = None; self.phone_net(&p, ctx); }
                 ("load", Some(d), _) => if let Some(t) = self.known(Path::new(&ids(&m))).or_else(|| { let l: Vec<PathBuf> = self.phone_roots().into_iter().map(|r| r.1).collect(); let q = PathBuf::from(ids(&m)); (library::is_audio(&q) && q.is_file() && inside(&q, &l).is_some()).then(|| library::track(&q)) }) { if self.playing(d) { p.push("msg", json!(format!("El plato {} está sonando: páusalo antes de cargar", ["A", "B"][d])).to_string()); } else { self.load(d, t); } },
                 ("yt", ..) => if let Some(q) = m["q"].as_str().filter(|q| q.len() <= 500) { self.phone_net(&p, ctx); self.x.yt.query = q.to_string(); self.youtube_search(ctx); }
+                ("ytmore", ..) => self.youtube_more(ctx),
                 ("ytload", Some(d), _) => { let id = ids(&m); if self.playing(d) { p.push("msg", json!(format!("El plato {} está sonando: páusalo antes de cargar", ["A", "B"][d])).to_string()); } else if let Some(v) = self.x.yt.rows.iter().find(|v| v.id == id).cloned() { let t = self.youtube_payload(&v); self.load(d, t); } }
                 _ => {} } }
         } }
         if p.checked.elapsed() > Duration::from_secs(3) { p.address(); }
         while let Ok((t, v)) = p.late.1.try_recv() { if t == "net" { p.net = v.as_bool(); } else { p.push(t, v.to_string()); } }
         if p.n > 0 {
-            for d in 0..2 { let k = &self.decks[d]; let w = k.wave.as_ref().filter(|_| k.track.is_some()); let id = w.map_or(0, |w| Arc::as_ptr(w) as usize); if p.waves[d] != id { p.waves[d] = id; p.push(["waveA", "waveB"][d], wave_event(w.map(|w| &**w), self.sr)); } }
+            for d in 0..2 { let k = &self.decks[d]; let w = k.wave.as_ref().filter(|_| k.track.is_some()); let id = w.map_or(0, |_| k.seen); if p.waves[d] != id { p.waves[d] = id; p.push(["waveA", "waveB"][d], wave_event(w.map(|w| &**w), self.sr)); } }
             if p.sent.elapsed() >= Duration::from_millis(95) { p.sent = Instant::now(); p.push("state", self.phone_state().to_string()); let y = self.phone_youtube(p.net); if y != p.yt { p.push("yt", y.clone()); p.yt = y; } }
             // Solo un aviso de que hay cambios; las canciones se piden por páginas.
             let sig = self.phone_sig(); if p.lib.0 != Some(sig) && p.lib.1.elapsed() > Duration::from_secs(2) { p.lib = (Some(sig), Instant::now()); p.push("lib", json!(sig.2).to_string()); }

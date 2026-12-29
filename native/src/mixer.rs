@@ -5,10 +5,12 @@ use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}};
 use std::time::Instant;
 
 pub enum Cmd {
-    #[allow(dead_code)]
     Shift(usize, f64),
-    Load(usize, Arc<Pcm>, f64, f64), Grid(usize, f64, f64), Play(usize, bool), Seek(usize, f64), Jump(usize, f64), Scratch(usize, bool), Drag(usize, f64), Loop(usize, Option<(f64, f64)>),
-    Pitch(usize, f64), Sync(usize, bool), KeyLock(usize, bool), Nudge(usize, f64), /// Como el empujón, pero cuenta todo lo que se pide: para cuadrar a mano con el ratón.
+    Load(usize, Arc<Pcm>, f64, f64), Grid(usize, f64, f64), Play(usize, bool), Seek(usize, f64), Scratch(usize, bool), Drag(usize, f64), Loop(usize, Option<(f64, f64)>),
+    Pitch(usize, f64), /// Sync a mano: iguala el tempo, y el pulso solo si se pulsa con los dos platos sonando. No mueve una canción al reproducirla.
+    Sync(usize, bool), /// Sync de Automix: además la cuadra con la otra, siempre.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    Match(usize), KeyLock(usize, bool), Nudge(usize, f64), /// Como el empujón, pero cuenta todo lo que se pide: para cuadrar a mano con el ratón.
     Slide(usize, f64), Hold(usize, f64), Trim(usize, f32), Eq(usize, usize, f32), Filter(usize, f32), Vol(usize, f32), Pfl(usize, bool), Fx(usize, FxSet),
     Cross(f32), Master(f32), CueMix(f32), CueVol(f32), PadVol(f32), Pad(usize), /// Sonido propio para un pad, o `None` para volver al suyo.
     PadSet(usize, Option<Arc<Pcm>>), StopPads,
@@ -32,19 +34,20 @@ impl Shared {
 
 struct Channel {
     p: Player, bpm: f64, first: f64, pitch: f64, sync: bool, synced: Option<f64>, hold: f64, sent: f64, /// Empujón del plato: muestras que faltan por adelantar y desfase elegido, en tiempos, para que Sync lo respete.
-    push: f64, off: f64,
+    push: f64, off: f64, /// Sync a mano: `free` toma como bueno el desfase que haya; `snap`, cuadrar una sola vez. `auto` es el de Automix.
+    free: bool, snap: bool, auto: bool,
     trim: Smooth, eq: [Smooth; 3], eqf: [Biquad; 3], lp: Smooth, hp: Smooth, lpf: Biquad, hpf: Biquad, fx: Fx, more: [Fx; 2], slip: Option<f64>, vol: Smooth, xf: Smooth, pfl: Smooth, peak: f32, mute: bool, back: Smooth,
 }
 impl Channel {
     fn new(sr: f32) -> Self {
         let g = |v| Smooth::new(v, sr, 0.012);
-        let mut c = Self { p: Player::new(), bpm: 120.0, first: 0.0, pitch: 0.0, sync: false, synced: None, hold: 0.0, sent: 1.0, push: 0.0, off: 0.0, trim: g(1.0), eq: [g(0.0); 3], eqf: [Biquad::default(); 3], lp: g(20000f32.ln()), hp: g(10f32.ln()), lpf: Biquad::default(), hpf: Biquad::default(), fx: Fx::new(sr), more: [Fx::new(sr), Fx::new(sr)], slip: None, vol: g(1.0), xf: g(1.0), pfl: g(0.0), peak: 0.0, mute: false, back: g(1.0) };
+        let mut c = Self { p: Player::new(), bpm: 120.0, first: 0.0, pitch: 0.0, sync: false, synced: None, hold: 0.0, sent: 1.0, push: 0.0, off: 0.0, free: true, snap: false, auto: false, trim: g(1.0), eq: [g(0.0); 3], eqf: [Biquad::default(); 3], lp: g(20000f32.ln()), hp: g(10f32.ln()), lpf: Biquad::default(), hpf: Biquad::default(), fx: Fx::new(sr), more: [Fx::new(sr), Fx::new(sr)], slip: None, vol: g(1.0), xf: g(1.0), pfl: g(0.0), peak: 0.0, mute: false, back: g(1.0) };
         c.tune(sr, 1); c
     }
     /// Sigue sonando justo donde va el otro. Devuelve el audio que tenía.
     fn twin(&mut self, o: &Channel) -> Option<Arc<Pcm>> { let old = self.p.load(o.p.pcm.clone()); (self.p.pos, self.p.v, self.p.rate, self.p.playing, self.p.lp, self.p.keylock) = (o.p.pos, o.p.v, o.p.rate, o.p.playing, o.p.lp, o.p.keylock); (self.bpm, self.first, self.pitch, self.sync, self.synced, self.hold, self.sent) = (o.bpm, o.first, o.rate() - 1.0, false, None, 0.0, o.sent); old }
     /// Además, con todos sus controles.
-    fn same(&mut self, o: &Channel) -> Option<Arc<Pcm>> { let old = self.twin(o); (self.pitch, self.sync, self.synced) = (o.pitch, o.sync, o.synced); (self.trim, self.eq, self.eqf, self.lp, self.hp, self.lpf, self.hpf, self.vol, self.xf) = (o.trim, o.eq, o.eqf, o.lp, o.hp, o.lpf, o.hpf, o.vol, o.xf); (self.pfl.to, self.pfl.v, self.mute, self.back) = (0.0, 0.0, o.mute, o.back); self.fx.set = o.fx.set; for i in 0..2 { self.more[i].set = o.more[i].set; } old }
+    fn same(&mut self, o: &Channel) -> Option<Arc<Pcm>> { let old = self.twin(o); (self.pitch, self.sync, self.synced, self.auto, self.free, self.snap) = (o.pitch, o.sync, o.synced, o.auto, true, false); (self.trim, self.eq, self.eqf, self.lp, self.hp, self.lpf, self.hpf, self.vol, self.xf) = (o.trim, o.eq, o.eqf, o.lp, o.hp, o.lpf, o.hpf, o.vol, o.xf); (self.pfl.to, self.pfl.v, self.mute, self.back) = (0.0, 0.0, o.mute, o.back); self.fx.set = o.fx.set; for i in 0..2 { self.more[i].set = o.more[i].set; } old }
     fn beat(&self, sr: f64) -> f64 { 60.0 / self.bpm.max(1.0) * sr }
     fn beat_pos(&self, sr: f64) -> f64 { (self.p.pos - self.first) / self.beat(sr) }
     fn rate(&self) -> f64 { self.synced.unwrap_or(1.0 + self.pitch) }
@@ -69,17 +72,18 @@ impl Mixer {
     fn command(&mut self, c: Cmd) {
         let sr = self.sr;
         match c {
-            Cmd::Load(d, pcm, bpm, first) => { let c = &mut self.ch[d]; if let Some(old) = c.p.load(Some(pcm)) { let _ = self.sh.trash.push(old); } c.bpm = bpm; c.first = first; c.slip = None; c.hold = 0.0; c.push = 0.0; c.off = 0.0; c.sent = 1.0; c.p.seek(first); }
-            Cmd::Grid(d, bpm, first) => { self.ch[d].bpm = bpm; self.ch[d].first = first; }
-            Cmd::Play(d, on) => { let p = &mut self.ch[d].p; if p.pcm.is_some() { if on && p.pos >= p.len() - 1.0 { p.seek(0.0); } p.playing = on; } }
-            Cmd::Seek(d, p) => { self.ch[d].slip = None; self.ch[d].p.seek(p) }
-            Cmd::Jump(d, mut to) => { let c = &mut self.ch[d]; if c.p.playing { let b = c.beat(sr); let mut f = ((c.p.pos - to) / b).rem_euclid(1.0); if f > 0.5 { f -= 1.0; } to += f * b; } c.p.seek(to); }
-            Cmd::Shift(d, x) => self.ch[d].p.shift(x),
+            Cmd::Load(d, pcm, bpm, first) => { let c = &mut self.ch[d]; if let Some(old) = c.p.load(Some(pcm)) { let _ = self.sh.trash.push(old); } c.bpm = bpm; c.first = first; c.slip = None; c.hold = 0.0; c.push = 0.0; c.off = 0.0; c.auto = false; c.sent = 1.0; c.p.seek(first); self.loose(); }
+            Cmd::Grid(d, bpm, first) => { self.ch[d].bpm = bpm; self.ch[d].first = first; self.loose(); }
+            Cmd::Play(d, on) => { let p = &mut self.ch[d].p; if p.pcm.is_some() { if on && p.pos >= p.len() - 1.0 { p.seek(0.0); } p.playing = on; } self.loose(); }
+            Cmd::Seek(d, p) => { self.ch[d].slip = None; self.ch[d].p.seek(p); self.loose(); }
+            Cmd::Shift(d, x) => { self.ch[d].p.shift(x); self.loose(); }
             Cmd::Scratch(d, on) => self.ch[d].p.scratch(on),
             Cmd::Drag(d, x) => self.ch[d].p.drag(x),
             Cmd::Loop(d, l) => self.ch[d].p.lp = l.filter(|(s, e)| e - s > 16.0),
             Cmd::Pitch(d, v) => self.ch[d].pitch = v,
-            Cmd::Sync(d, on) => { self.ch[d].off = 0.0; self.ch[d].sync = on; if !on { self.ch[d].synced = None; } }
+            Cmd::Match(d) => { let c = &mut self.ch[d]; (c.off, c.sync, c.auto) = (0.0, true, true); }
+            Cmd::Sync(d, true) if self.ch[d].sync => {}
+            Cmd::Sync(d, on) => { let both = self.ch.iter().all(|c| c.p.playing); let c = &mut self.ch[d]; (c.off, c.auto, c.snap, c.free) = (0.0, false, on && both, !both); self.ch[d].sync = on; if !on { self.ch[d].synced = None; } }
             Cmd::KeyLock(d, on) => self.ch[d].p.keylock = on,
             // Como mucho 12 ms pendientes: al soltar el plato, la canción deja de moverse casi al momento.
             Cmd::Nudge(d, x) => { let c = &mut self.ch[d]; let most = 0.012 * sr; if x * c.push < 0.0 { c.push = 0.0; } c.push = (c.push + x).clamp(-most, most); }
@@ -109,6 +113,8 @@ impl Mixer {
             Cmd::StopPads => { let t = self.sandbox; self.voices.retain(|v| v.trial != t); }
         }
     }
+    /// Algo se movió a mano: con Sync, el desfase que quede es el que vale.
+    fn loose(&mut self) { for c in &mut self.ch { (c.free, c.snap) = (true, false); } }
     fn fade(&mut self) { let x = self.cross; let h = std::f32::consts::PI; let v = if self.cut { [((1.0 - x) / 0.06).min(1.0), (x / 0.06).min(1.0)] } else { [((x - 0.5).max(0.0) * h).cos(), ((0.5 - x).max(0.0) * h).cos()] }; for d in 0..2 { self.ch[d].xf.to = v[d]; } }
     /// Iguala el tempo con el otro plato y corrige la fase con ajustes mínimos de velocidad.
     fn follow(ch: &mut [Channel; 2], sr: f64, d: usize) {
@@ -117,8 +123,8 @@ impl Mixer {
         if c.sync && c.p.pcm.is_some() && opl {
             let (mut k, mut q) = (1.0, obpm / c.bpm); while q > 1.42 { q /= 2.0; k *= 2.0; } while q < 0.71 { q *= 2.0; k /= 2.0; } c.synced = Some(q);
             if c.p.playing && op && !c.p.scr && !oscr && c.hold == 0.0 && (c.p.v - c.sent).abs() < 0.01 {
-                let mut e = ob / k + c.off - c.beat_pos(sr); e -= e.round(); if e.abs() > 0.06 { let b = c.beat(sr); c.p.shift(e * b); } else if e.abs() > 0.006 { q *= 1.0 + (e * 0.5).clamp(-0.02, 0.02); }
-            } r = Some(q);
+                let mut e = ob / k + c.off - c.beat_pos(sr); e -= e.round(); let far = e.abs() > 0.06; if !c.auto && (c.free || far && !c.snap) { c.off -= e; c.free = false; } else if far { let b = c.beat(sr); c.p.shift(e * b); } else if e.abs() > 0.006 { q *= 1.0 + (e * 0.5).clamp(-0.02, 0.02); } c.snap = false;
+            } else if !c.snap { c.free = true; } r = Some(q);
         } else { c.synced = None; }
         let base = r.unwrap_or(c.rate()); let mut nudge = 0.0; if c.push != 0.0 { if c.p.playing && !c.p.scr { nudge = (c.push / (0.06 * sr)).clamp(-NUDGE, NUDGE); let went = nudge * base * EVERY as f64; c.push -= went; if c.push.abs() < 1.0 { c.push = 0.0; } if c.synced.is_some() { c.off += went / c.beat(sr); } } else { c.push = 0.0; } }
         let v = base * (1.0 + c.hold + nudge); c.sent = v; c.p.rate = v;
@@ -170,15 +176,24 @@ mod tests {
     use super::*;
     const SR: f64 = 48000.0;
     /// Clics cada pulso sobre un tono, para medir fase y afinación.
-    fn track(bpm: f64, secs: f64, hz: f64) -> Arc<Pcm> { let n = (secs * SR) as usize; let b = 60.0 / bpm * SR; let l: Vec<f32> = (0..n).map(|i| { let t = i as f64; (0.3 * (std::f64::consts::TAU * hz * t / SR).sin() + if t % b < 60.0 { 0.5 } else { 0.0 }) as f32 }).collect(); Arc::new(Pcm { r: l.clone(), l }) }
+    fn track(bpm: f64, secs: f64, hz: f64) -> Arc<Pcm> { let n = (secs * SR) as usize; let b = 60.0 / bpm * SR; let l: Vec<f32> = (0..n).map(|i| { let t = i as f64; (0.3 * (std::f64::consts::TAU * hz * t / SR).sin() + if t % b < 60.0 { 0.5 } else { 0.0 }) as f32 }).collect(); Arc::new(Pcm { r: l.clone(), l, far: None }) }
     fn run(m: &mut Mixer, secs: f64) -> (Vec<S>, Vec<S>) { let n = (secs * SR) as usize; let (mut a, mut b) = (vec![[0.0; 2]; n], vec![[0.0; 2]; n]); for (x, y) in a.chunks_mut(256).zip(b.chunks_mut(256)) { m.process(x, y); } (a, b) }
     fn rig() -> (Arc<Shared>, Mixer) { let s = Shared::new(); let m = Mixer::new(SR, s.clone()); s.send(Cmd::Cross(0.5)); (s, m) }
     fn rms(v: &[S]) -> f32 { (v.iter().map(|x| x[0] * x[0]).sum::<f32>() / v.len() as f32).sqrt() }
     fn hz(v: &[S], f: f64) -> f64 { let (mut a, mut b) = (0.0, 0.0); for (i, x) in v.iter().enumerate() { let w = std::f64::consts::TAU * f * i as f64 / SR; a += x[0] as f64 * w.cos(); b += x[0] as f64 * w.sin(); } a.hypot(b) / v.len() as f64 }
 
     #[test] fn play_pause_and_end() { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 3.0, 440.0), 120.0, 0.0)); run(&mut m, 0.1); assert!(rms(&run(&mut m, 0.2).0) < 1e-6); s.send(Cmd::Play(0, true)); assert!(rms(&run(&mut m, 1.0).0) > 0.1); assert!((s.deck[0].pos.get() - SR).abs() < 80.0, "{}", s.deck[0].pos.get()); s.send(Cmd::Play(0, false)); run(&mut m, 0.8); assert!(rms(&run(&mut m, 0.2).0) < 1e-4); s.send(Cmd::Play(0, true)); run(&mut m, 4.0); assert!(!s.deck[0].playing.load(Relaxed)); }
-    #[test] fn sync_matches_tempo_and_phase() { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(122.0, 40.0, 300.0), 122.0, 0.0)); s.send(Cmd::Load(1, track(128.0, 40.0, 500.0), 128.0, 0.0)); s.send(Cmd::Play(0, true)); run(&mut m, 0.37); s.send(Cmd::Sync(1, true)); s.send(Cmd::Play(1, true)); run(&mut m, 5.0);
+    #[test] fn sync_matches_tempo_and_phase() { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(122.0, 40.0, 300.0), 122.0, 0.0)); s.send(Cmd::Load(1, track(128.0, 40.0, 500.0), 128.0, 0.0)); s.send(Cmd::Play(0, true)); run(&mut m, 0.37); s.send(Cmd::Match(1)); s.send(Cmd::Play(1, true)); run(&mut m, 5.0);
         let p = |d: usize, b: f64| s.deck[d].pos.get() / (60.0 / b * SR); let mut e = p(0, 122.0) - p(1, 128.0); e -= e.round(); assert!(e.abs() < 0.01, "fase {e}"); assert!((s.deck[1].rate.get() * 128.0 - 122.0).abs() < 1e-6); }
+    /// Reproducir a mano no mueve la canción, con Sync o sin él; pulsar Sync con las dos sonando la cuadra una vez.
+    #[test] fn a_mano_suena_tal_cual() {
+        for (ba, sync) in [(120.0, false), (120.0, true), (124.0, true)] {
+            let (s, mut m) = rig(); s.send(Cmd::Load(0, track(ba, 60.0, 300.0), ba, 0.0)); s.send(Cmd::Load(1, track(120.0, 60.0, 500.0), 120.0, 0.0)); s.send(Cmd::Sync(1, sync)); s.send(Cmd::Play(0, true)); run(&mut m, 1.13); let rate = if sync { ba / 120.0 } else { 1.0 };
+            let steady = |m: &mut Mixer| { let mut last = s.deck[1].pos.get(); for _ in 0..200 { run(m, 0.01); let went = (s.deck[1].pos.get() - last) / (0.01 * SR); last = s.deck[1].pos.get(); assert!((went - rate).abs() < 0.03, "se movió: {went}, iba a {rate}"); } };
+            s.send(Cmd::Play(1, true)); run(&mut m, 0.2); steady(&mut m); s.send(Cmd::Seek(1, 300_011.0)); run(&mut m, 0.01); assert!((s.deck[1].pos.get() - 300_011.0 - 0.01 * SR * rate).abs() < 40.0); steady(&mut m); s.send(Cmd::Seek(0, 100_003.0)); s.send(Cmd::Grid(0, ba, 7000.0)); run(&mut m, 0.05); steady(&mut m);
+        }
+        let (s, mut m) = rig(); for d in 0..2 { s.send(Cmd::Load(d, track(120.0, 60.0, 300.0), 120.0, 0.0)); s.send(Cmd::Play(d, true)); run(&mut m, 0.66); } let gap = || { let e = (s.deck[1].pos.get() - s.deck[0].pos.get()) / 24000.0; (e - e.round()).abs() }; assert!(gap() > 0.2); s.send(Cmd::Sync(1, true)); run(&mut m, 3.0); assert!(gap() < 0.01, "{}", gap());
+    }
     #[test] fn keylock_keeps_pitch() { for (lock, f) in [(true, 1000.0), (false, 1100.0)] { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 20.0, 1000.0), 120.0, 0.0)); s.send(Cmd::KeyLock(0, lock)); s.send(Cmd::Pitch(0, 0.1)); s.send(Cmd::Play(0, true)); run(&mut m, 0.5); let a = run(&mut m, 2.0).0; let (x, y) = (hz(&a, f), hz(&a, if lock { 1100.0 } else { 1000.0 })); assert!(x > y * 5.0, "bloqueo {lock}: {x} {y}"); } }
     #[test] fn loop_stays_inside() { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 20.0, 400.0), 120.0, 0.0)); s.send(Cmd::Play(0, true)); s.send(Cmd::Loop(0, Some((24000.0, 72000.0)))); for _ in 0..40 { run(&mut m, 0.1); assert!(s.deck[0].pos.get() < 72001.0); } assert!(s.deck[0].pos.get() >= 24000.0); }
     /// El plato mueve la canción un poquito, sin pararla ni saltar, y Sync no lo deshace.

@@ -29,13 +29,13 @@ impl Android {
         })
     }
 
-    fn ask(&self, fetch: bool, text: &str) -> Result<String, String> {
+    fn ask(&self, fetch: bool, text: &str, limit: usize) -> Result<String, String> {
         let answer = self.call(|env, activity| {
             let text = env.new_string(text)?;
             let value = if fetch {
                 env.call_method(&activity, jni_str!("youtubeFetch"), jni_sig!((id: java.lang.String) -> java.lang.String), &[JValue::Object(text.as_ref())])
             } else {
-                env.call_method(&activity, jni_str!("youtubeSearch"), jni_sig!((query: java.lang.String) -> java.lang.String), &[JValue::Object(text.as_ref())])
+                env.call_method(&activity, jni_str!("youtubeSearch"), jni_sig!((query: java.lang.String, limit: int) -> java.lang.String), &[JValue::Object(text.as_ref()), JValue::Int(limit as i32)])
             }?.l()?;
             let string = env.cast_local::<JString>(value)?;
             string.try_to_string(env)
@@ -46,9 +46,9 @@ impl Android {
         }
     }
 
-    pub fn search(&self, query: &str) -> Result<Vec<Video>, String> { parse_rows(&self.ask(false, query)?) }
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Video>, String> { parse_rows(&self.ask(false, query, limit)?) }
 
-    pub fn fetch(&self, id: &str) -> Result<Fetched, String> { parse_fetched(&self.ask(true, id)?) }
+    pub fn fetch(&self, id: &str) -> Result<Fetched, String> { parse_fetched(&self.ask(true, id, 0)?) }
 
     pub fn percent(&self) -> i32 {
         self.call(|env, activity| env.call_method(&activity, jni_str!("youtubePercent"), jni_sig!(() -> int), &[])?.i()).unwrap_or(0)

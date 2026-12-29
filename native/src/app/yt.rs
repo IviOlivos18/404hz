@@ -1,12 +1,12 @@
 //! YouTube en el panel de abajo: se arrastra un resultado a un plato, a una lista o a Automix y la app se encarga del audio.
-//! Las canciones, originales o libres, se bajan con yt-dlp; los archivos propios enlazados también sirven.
+//! Se enseña lo mismo que busca YouTube, en su orden; cualquiera se baja con yt-dlp o usa un archivo propio enlazado.
 use super::*;
 use crate::youtube::{self, Video};
 
 const MARK: &str = "youtube:";
 /// Dónde va la canción cuando termine de bajar.
 #[derive(Clone)]
-pub enum To { Deck(usize, u64), List(String), Side(bool) }
+pub enum To { Deck(usize, u64), List(String), Side(bool), Karaoke }
 /// Texto comparable: minúsculas, sin signos.
 fn plain(s: &str) -> String { s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ") }
 fn folder() -> PathBuf { dirs::audio_dir().or(dirs::home_dir()).unwrap_or_default().join("404 Hz").join("YouTube") }
@@ -19,14 +19,19 @@ impl App {
         let query = self.x.yt.query.trim().to_owned(); if query.is_empty() { return; }
         let id = youtube::video_id(&query); if id.is_none() && (query.len() > 500 || query.contains("://")) { self.x.yt.note = "Escribe un título o pega un enlace válido de YouTube.".into(); return; }
         let ctx = ctx.clone(); let wake = move || ctx.request_repaint();
-        match id { Some(id) => self.x.yt.begin_search(query, move |_, _| Ok(vec![youtube::look_up(&id)]), wake), None => self.x.yt.begin_search(query, youtube::search_with_ytdlp, wake) }
+        match id { Some(id) => self.x.yt.begin_search(query, move |_, _, _| Ok(vec![youtube::look_up(&id)]), wake), None => self.x.yt.begin_search(query, youtube::search_with_ytdlp, wake) }
+    }
+    /// Pide la siguiente tanda de resultados sin borrar los que ya se ven.
+    pub fn youtube_more(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone(); let wake = move || ctx.request_repaint();
+        self.x.yt.load_more(youtube::search_with_ytdlp, wake);
     }
     /// Pista local enlazada al vídeo o, si no hay, la misma canción en tu biblioteca.
     pub fn youtube_track(&self, v: &Video) -> Option<Track> {
         // Si lo bajó la app en el otro formato, se baja también en el elegido.
         let other = if self.store.yt_mp4 { "mp3" } else { "mp4" }; let wrong = |p: &Path| p.starts_with(folder()) && p.extension().is_some_and(|e| e == other);
         if let Some(p) = self.x.yt.local(&v.id).filter(|p| p.is_file()) { if wrong(p) { return None; } return self.known(p).or_else(|| { let (title, artist) = names(v); Some(Track { path: p.into(), title, artist, size: std::fs::metadata(p).map_or(0, |m| m.len()), added: library::now(), lists: vec!["YouTube".into()], ..Default::default() }) }); }
-        if v.free { return None; } let all = format!(" {} {} ", plain(&v.title), plain(&v.channel));
+        let all = format!(" {} {} ", plain(&v.title), plain(&v.channel));
         self.store.tracks.values().filter(|t| !t.path.starts_with(folder()) && { let (a, b) = (plain(&t.title), plain(&t.artist)); a.len() > 2 && b.len() > 2 && all.contains(&format!(" {a} ")) && all.contains(&format!(" {b} ")) && t.path.is_file() }).max_by_key(|t| t.title.len()).cloned()
     }
     /// Lo que viaja con el cursor al arrastrar un resultado.
@@ -41,12 +46,18 @@ impl App {
     fn youtube_place(&mut self, mut t: Track, to: To) {
         if let To::List(l) = &to { if !self.store.lists.contains(l) { self.store.lists.push(l.clone()); } if !t.lists.contains(l) { t.lists.push(l.clone()); } }
         self.store.tracks.insert(t.path.clone(), t.clone()); if t.dur == 0.0 { self.work.scan_all(vec![t.clone()]); } self.touch();
-        match to { To::Deck(d, n) if self.decks[d].ticket == n && !self.playing(d) => self.load(d, t), To::Deck(..) => self.status = format!("{} está en la lista YouTube", t.title), To::List(l) => self.status = format!("{} está en {l}", t.title), To::Side(true) => self.enqueue(vec![t]), To::Side(false) => { if !self.store.staged.contains(&t.path) { self.store.staged.push(t.path); self.touch(); } } }
+        match to { To::Deck(d, n) if self.decks[d].ticket == n && !self.playing(d) => self.load(d, t), To::Deck(..) => self.status = format!("{} está en la lista YouTube", t.title), To::List(l) => self.status = format!("{} está en {l}", t.title), To::Side(true) => self.enqueue(vec![t]), To::Karaoke => self.sing_add(t), To::Side(false) => { if !self.store.staged.contains(&t.path) { self.store.staged.push(t.path); self.touch(); } } }
     }
-    pub fn youtube_debug(&self) -> serde_json::Value { serde_json::json!([self.x.yt.rows.len(), self.x.yt.jobs.len(), self.x.yt.rows.iter().filter(|v| v.free).count(), self.x.yt.note, self.x.yt.rows.iter().filter(|v| v.orig).map(|v| format!("{} · {}", v.title, v.channel)).collect::<Vec<_>>()]) }
+    pub fn youtube_debug(&self) -> serde_json::Value { serde_json::json!([self.x.yt.rows.len(), self.x.yt.jobs.len(), 0, self.x.yt.note, self.x.yt.rows.iter().map(|v| format!("{} · {}", v.title, v.channel)).collect::<Vec<_>>()]) }
     /// Recoge búsquedas y descargas terminadas.
     pub fn youtube_tick(&mut self) {
         self.x.yt.poll(); if !self.x.yt.jobs.is_empty() { self.x.ctx.request_repaint_after(Duration::from_millis(100)); }
+        // Con unos segundos bajados ya se pone en el plato; lo demás llega mientras suena.
+        let ready: Vec<_> = self.x.yt.jobs.iter().filter(|(_, j)| !j.started).filter_map(|(id, j)| match j.to { To::Deck(d, n) => j.ready().map(|l| (id.clone(), d, n, j.video.clone(), l)), _ => None }).collect();
+        for (id, d, n, v, (tmp, last, done)) in ready {
+            if self.decks[d].ticket != n || self.playing(d) { continue; } let (title, artist) = names(&v); let t = Track { path: last, title, artist, dur: v.dur as f64, added: library::now(), lists: vec!["YouTube".into()], ..Default::default() };
+            if let Some(j) = self.x.yt.jobs.get_mut(&id) { j.started = true; j.to = To::List("YouTube".into()); } self.forget_loop(d); let k = &mut self.decks[d]; k.ticket += 1; k.loading = true; let n = k.ticket; self.status = format!("Cargando {}…", t.title); self.work.play_growing(d, n, t, tmp, done);
+        }
         for (job, r) in self.x.yt.finished() { match r {
             Ok(p) => { let root = library::Store::file().parent().map(PathBuf::from).unwrap_or_default(); if let Err(e) = self.x.yt.link(&root, &job.video.id, p.clone()) { eprintln!("youtube: {e}"); }
                 if !self.store.lists.iter().any(|l| l == "YouTube") { self.store.lists.push("YouTube".into()); } self.status = String::new(); if let Some(t) = self.youtube_track(&job.video) { self.youtube_place(t, job.to); } }
@@ -60,22 +71,35 @@ impl App {
 
     /// Resultados en el área derecha del panel inferior.
     pub fn youtube_panel(&mut self, ui: &mut Ui, list: Rect) {
-        let all = self.x.yt.rows.len(); let rows: Vec<Video> = self.x.yt.rows.iter().filter(|v| all == 1 || if self.store.yt_free { v.free } else { v.orig }).cloned().collect(); let mut load = None; let mut pick = None; let mut stop = None;
+        let rows: Vec<Video> = self.x.yt.rows.clone(); let mut load = None; let mut pick = None; let mut stop = None;
         ui.painter().rect_filled(r(list.left(), list.top(), list.width(), 24.0), 0.0, mix(pal().panel, pal().ink, 0.05)); let end = 214.0;
         text(ui, pos2(list.left() + 74.0, list.top() + 12.0), Align2::LEFT_CENTER, "Título", font(10.0), pal().dim, 100.0); text(ui, pos2(list.right() - end, list.top() + 12.0), Align2::LEFT_CENTER, "Duración", font(10.0), pal().dim, 70.0);
-        for (k, (s, x, w, tip)) in [("Originales", 158.0, 88.0, "Las canciones de sus artistas: se bajan al cargarlas"), ("Libres", 68.0, 60.0, "Con licencia Creative Commons: también se bajan al cargarlas")].into_iter().enumerate() { let on = self.store.yt_free == (k == 1); let l = if on { Look { fill: pal().hot, ink: pal().well, strong: true, ..flat() } } else { hollow() }; if button_as(ui, r(list.right() - x, list.top() + 2.0, w, 20.0), ("yt-ver", k), s, l, tip).clicked() { self.store.yt_free = k == 1; self.touch(); } }
         let body = Rect::from_min_max(pos2(list.left(), list.top() + 25.0), list.max); let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body)); c.spacing_mut().item_spacing.y = 0.0;
-        if rows.is_empty() { text(ui, body.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, if self.x.yt.busy { "Buscando en YouTube…" } else if all > 0 && self.store.yt_free { "Ninguna con licencia libre. Mira en Originales" } else if all > 0 { "No encontré la original. Mira en Libres" } else { "Busca una canción o pega un enlace" }, font(13.0), pal().dim, body.width() - 24.0); text(ui, body.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, "Después arrástrala a un plato, a una lista o a Automix", font(10.5), pal().dim, body.width() - 24.0); return; }
-        egui::ScrollArea::vertical().id_salt("youtube").auto_shrink(false).show(&mut c, |ui| for (i, v) in rows.iter().enumerate() {
-            let own = self.youtube_track(v).is_some(); let job = self.x.yt.jobs.get(&v.id).map(|j| j.part()); let (q, x) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click_and_drag()); if x.hovered() || i % 2 == 1 { ui.painter().rect_filled(q, 0.0, mix(pal().panel, pal().ink, if x.hovered() { 0.09 } else { 0.03 })); }
-            for d in 0..2 { if button_as(ui, r(q.left() + 9.0 + d as f32 * 32.0, q.top() + 9.0, 28.0, 22.0), ("yta", &v.id, d), ["A", "B"][d], Look { ink: pal().col[d], strong: true, ..hollow() }, ["Cargar en el plato A", "Cargar en el plato B"][d]).clicked() { load = Some((d, v.clone())); } }
-            let w = q.width() - end - 84.0; let (note, tone) = if own { ("En tu biblioteca", pal().col[1]) } else if v.free { ("Creative Commons, lista para arrastrar", pal().col[1]) } else { ("Se baja al cargarla", pal().dim) };
-            text(ui, pos2(q.left() + 74.0, q.top() + 13.0), Align2::LEFT_CENTER, &v.title, font(12.0), pal().ink, w); text(ui, pos2(q.left() + 74.0, q.top() + 29.0), Align2::LEFT_CENTER, &if v.channel.is_empty() { note.to_string() } else { format!("{} · {note}", v.channel) }, font(10.0), tone, w);
-            if v.dur > 0 { text(ui, pos2(q.right() - end, q.center().y), Align2::LEFT_CENTER, &clock(v.dur as f64), mono(11.0), pal().ink, 60.0); } let b = r(q.right() - 134.0, q.top() + 9.0, 124.0, 22.0);
-            if let Some(k) = job { let b = b.with_max_x(b.right() - 28.0); ui.painter().rect(b, 4.0, pal().well, Stroke::new(1.0, pal().line), StrokeKind::Inside); ui.painter().rect_filled(r(b.left() + 1.0, b.top() + 1.0, (b.width() - 2.0) * k, 20.0), 3.0, mix(pal().well, pal().hot, 0.5)); text(ui, b.center(), Align2::CENTER_CENTER, &format!("{:.0} %", k * 100.0), bold(10.5), pal().ink, 80.0); let z = r(b.right() + 4.0, b.top(), 24.0, 22.0); if button_as(ui, z, ("ytx", &v.id), "", hollow(), "Cancelar la descarga").clicked() { stop = Some(v.id.clone()); } glyph(ui, Icon::Cross, z.center(), pal().ink); }
-            else if (own || !v.free) && button_as(ui, b, ("ytl", &v.id), if own { "Cambiar archivo" } else { "Elegir archivo…" }, hollow(), "Usar un archivo de tu equipo para este vídeo").clicked() { pick = Some(v.clone()); }
-            if x.double_clicked() { load = Some(((0..2).find(|d| !self.playing(*d)).unwrap_or(1), v.clone())); } if x.drag_started() || x.dragged() { x.dnd_set_drag_payload(self.youtube_payload(v)); }
+        if rows.is_empty() { text(ui, body.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, if self.x.yt.busy { "Buscando en YouTube…" } else { "Busca una canción o pega un enlace" }, font(13.0), pal().dim, body.width() - 24.0); text(ui, body.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, "Después arrástrala a un plato, a una lista o a Automix", font(10.5), pal().dim, body.width() - 24.0); return; }
+        let mut more = false;
+        egui::ScrollArea::vertical().id_salt("youtube").auto_shrink(false).show(&mut c, |ui| {
+            for (i, v) in rows.iter().enumerate() {
+                let own = self.youtube_track(v).is_some(); let job = self.x.yt.jobs.get(&v.id).map(|j| j.part()); let (q, x) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click_and_drag()); if x.hovered() || i % 2 == 1 { ui.painter().rect_filled(q, 0.0, mix(pal().panel, pal().ink, if x.hovered() { 0.09 } else { 0.03 })); }
+                for d in 0..2 { if button_as(ui, r(q.left() + 9.0 + d as f32 * 32.0, q.top() + 9.0, 28.0, 22.0), ("yta", &v.id, d), ["A", "B"][d], Look { ink: pal().col[d], strong: true, ..hollow() }, ["Cargar en el plato A", "Cargar en el plato B"][d]).clicked() { load = Some((d, v.clone())); } }
+                let w = q.width() - end - 84.0; let (note, tone) = if own { ("En tu biblioteca", pal().col[1]) } else { ("Se baja al cargarla", pal().dim) };
+                text(ui, pos2(q.left() + 74.0, q.top() + 13.0), Align2::LEFT_CENTER, &v.title, font(12.0), pal().ink, w); text(ui, pos2(q.left() + 74.0, q.top() + 29.0), Align2::LEFT_CENTER, &if v.channel.is_empty() { note.to_string() } else { format!("{} · {note}", v.channel) }, font(10.0), tone, w);
+                if v.dur > 0 { text(ui, pos2(q.right() - end, q.center().y), Align2::LEFT_CENTER, &clock(v.dur as f64), mono(11.0), pal().ink, 60.0); } let b = r(q.right() - 134.0, q.top() + 9.0, 124.0, 22.0);
+                if let Some(k) = job { let b = b.with_max_x(b.right() - 28.0); ui.painter().rect(b, 4.0, pal().well, Stroke::new(1.0, pal().line), StrokeKind::Inside); ui.painter().rect_filled(r(b.left() + 1.0, b.top() + 1.0, (b.width() - 2.0) * k, 20.0), 3.0, mix(pal().well, pal().hot, 0.5)); text(ui, b.center(), Align2::CENTER_CENTER, &format!("{:.0} %", k * 100.0), bold(10.5), pal().ink, 80.0); let z = r(b.right() + 4.0, b.top(), 24.0, 22.0); if button_as(ui, z, ("ytx", &v.id), "", hollow(), "Cancelar la descarga").clicked() { stop = Some(v.id.clone()); } glyph(ui, Icon::Cross, z.center(), pal().ink); }
+                else if button_as(ui, b, ("ytl", &v.id), if own { "Cambiar archivo" } else { "Elegir archivo…" }, hollow(), "Usar un archivo de tu equipo para este vídeo").clicked() { pick = Some(v.clone()); }
+                if x.double_clicked() { load = Some(((0..2).find(|d| !self.playing(*d)).unwrap_or(1), v.clone())); } if x.drag_started() || x.dragged() { x.dnd_set_drag_payload(self.youtube_payload(v)); }
+            }
+            if !rows.is_empty() && (self.x.yt.more || self.x.yt.more_busy || !self.x.yt.more_note.is_empty()) {
+                ui.add_space(6.0);
+                let (q, x) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                let ready = self.x.yt.more && !self.x.yt.more_busy && self.x.yt.more_note.is_empty();
+                if ready && x.hovered() { ui.painter().rect_filled(q, 4.0, mix(pal().panel, pal().ink, 0.07)); }
+                let (msg, col) = if self.x.yt.more_busy { ("Cargando más resultados…".to_owned(), pal().dim) } else if !self.x.yt.more_note.is_empty() { (format!("{} · Toca para reintentar", self.x.yt.more_note), pal().hot) } else { ("Cargar más resultados".to_owned(), mix(pal().dim, pal().ink, 0.35)) };
+                text(ui, q.center(), Align2::CENTER_CENTER, &msg, font(11.0), col, q.width() - 20.0);
+                let near = q.top() <= ui.clip_rect().bottom() + 160.0;
+                if (x.clicked() && !self.x.yt.more_busy) || (near && ready) { more = true; }
+            }
         });
+        if more { self.youtube_more(ui.ctx()); }
         if let Some(id) = stop { self.x.yt.cancel(&id); } if let Some((d, v)) = load { let t = self.youtube_payload(&v); self.load(d, t); } if let Some(video) = pick { self.pick(Pick::Youtube { video, deck: None }, ui.ctx()); }
     }
 

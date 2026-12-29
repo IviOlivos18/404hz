@@ -72,9 +72,9 @@ const N: usize = 2048;
 pub struct Ear { pub bands: [f32; BANDS], win: Vec<f32>, re: Vec<f32>, im: Vec<f32> }
 impl Default for Ear { fn default() -> Self { Self { bands: [0.0; BANDS], win: (0..N).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos()).collect(), re: vec![0.0; N], im: vec![0.0; N] } } }
 impl Ear {
-    pub fn hear(&mut self, song: Option<(&[f32], &[f32])>, at: f64, sr: f64, dt: f32) {
-        let mut now = [0.0; BANDS]; if let Some((l, r)) = song {
-            let from = at as i64 - N as i64 / 2; for i in 0..N { let k = from + i as i64; let x = if k >= 0 && (k as usize) < l.len().min(r.len()) { (l[k as usize] + r[k as usize]) * 0.5 } else { 0.0 }; self.re[i] = x * self.win[i]; self.im[i] = 0.0; } fft(&mut self.re, &mut self.im);
+    pub fn hear(&mut self, song: Option<&dyn Fn(isize) -> f32>, at: f64, sr: f64, dt: f32) {
+        let mut now = [0.0; BANDS]; if let Some(song) = song {
+            let from = at as i64 - N as i64 / 2; for i in 0..N { let k = from + i as i64; let x = song(k as isize); self.re[i] = x * self.win[i]; self.im[i] = 0.0; } fft(&mut self.re, &mut self.im);
             let mag = |k: usize| (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt() / (N as f32 / 4.0);
             for (b, v) in now.iter_mut().enumerate() { let edge = |b: f64| 45.0 * (14000.0f64 / 45.0).powf(b / BANDS as f64) * N as f64 / sr; let (a, z) = (edge(b as f64), edge(b as f64 + 1.0)); let k = a.floor() as usize; let mut m = mag(k) + (mag(k + 1) - mag(k)) * a.fract() as f32; for k in k + 1..(z.ceil() as usize).min(N / 2) { m = m.max(mag(k)); }
                 // Los agudos tienen menos energía: se compensan para que el aro se llene entero.
@@ -90,7 +90,7 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn el_oido_reconoce_graves_y_agudos() { for (hz, lo, hi) in [(60.0, 0, 8), (1000.0, 30, 39), (9000.0, 56, 63)] { let l: Vec<f32> = (0..48000).map(|i| (std::f64::consts::TAU * hz * i as f64 / 48000.0).sin() as f32 * 0.5).collect(); let mut e = Ear::default(); for _ in 0..20 { e.hear(Some((&l, &l)), 24000.0, 48000.0, 0.016); } let top = (0..BANDS).max_by(|a, b| e.bands[*a].total_cmp(&e.bands[*b])).unwrap(); assert!((lo..=hi).contains(&top) && e.bands[top] > 0.6, "{hz}: {top} {}", e.bands[top]); for _ in 0..60 { e.hear(None, 0.0, 48000.0, 0.016); } assert!(e.bands.iter().all(|b| *b == 0.0)); } }
+    #[test] fn el_oido_reconoce_graves_y_agudos() { for (hz, lo, hi) in [(60.0, 0, 8), (1000.0, 30, 39), (9000.0, 56, 63)] { let l: Vec<f32> = (0..48000).map(|i| (std::f64::consts::TAU * hz * i as f64 / 48000.0).sin() as f32 * 0.5).collect(); let mut e = Ear::default(); for _ in 0..20 { e.hear(Some(&|k| l.get(k as usize).copied().unwrap_or(0.0)), 24000.0, 48000.0, 0.016); } let top = (0..BANDS).max_by(|a, b| e.bands[*a].total_cmp(&e.bands[*b])).unwrap(); assert!((lo..=hi).contains(&top) && e.bands[top] > 0.6, "{hz}: {top} {}", e.bands[top]); for _ in 0..60 { e.hear(None, 0.0, 48000.0, 0.016); } assert!(e.bands.iter().all(|b| *b == 0.0)); } }
 }
 /// Un efecto listo para usar: uno o varios pasos, cada uno con su fuerza.
 pub type Steps = Vec<(std::rc::Rc<str>, f32)>;

@@ -104,7 +104,7 @@ function open(p) { if (!shown) history.pushState({ hoja: 1 }, ''); shown = p; pa
 $('#shade').onclick = close; $$('nav button').forEach((b) => { b.onclick = () => { if (shown === b.dataset.p) return close(); if (b.dataset.p === 'L') aim(idle()); open(b.dataset.p); }; });
 const seg = (cls, l, pick) => { const s = el('div', `seg ${cls}`); for (const [k, t, c] of l) { const b = el('button', c || '', t); b.dataset.k = k; b.onclick = () => pick(k); s.append(b); } s.mark = (k) => $$('button', s).forEach((b) => b.classList.toggle('on', b.dataset.k === k)); return s; };
 // Canciones.
-let deck = 'A', src = 'all', at = '', yt = { note: '', rows: [], net: null }; const text = { all: '', dir: '', yt: '' }, trail = []; let P = { k: '', rows: [], dirs: [], total: 0, busy: false, bad: false, need: true };
+let deck = 'A', src = 'all', at = '', yt = { note: '', rows: [], net: null, more: false, more_busy: false }; const text = { all: '', dir: '', yt: '' }, trail = []; let P = { k: '', rows: [], dirs: [], total: 0, busy: false, bad: false, need: true };
 const on = (id) => !!S?.on.includes(id), idle = () => N.find((n) => !S?.d[n].title) || N.find((n) => !on(`${n}.play`)) || deck;
 const toDeck = seg('to', [['A', 'Al plato A', 'A'], ['B', 'Al plato B', 'B']], (n) => aim(n)), from = seg('src', [['all', 'Todas'], ['dir', 'Carpetas'], ['yt', 'YouTube']], (k) => turn(k)), q = el('input'), go = el('button', '', 'Buscar'), note = el('div'), list = el('div'); q.id = 'q'; q.type = 'search'; q.autocomplete = 'off'; go.id = 'go'; note.id = 'note'; list.id = 'list';
 sheet('L', 'Canciones', toDeck, from, el('div', 'find', q, go), note, list);
@@ -112,7 +112,14 @@ function aim(n) { deck = n; toDeck.mark(n); warn(); } function turn(k) { src = k
 // Las canciones llegan por páginas: al bajar se pide lo siguiente, aunque el disco tenga miles.
 const PAGE = 80, me = Math.random().toString(36).slice(2, 8); let turn_ = 0;
 function load(keep) { if (src === 'yt') return fill(); P = { ...(keep ? P : { rows: [], dirs: [], total: 0 }), k: `${me}${++turn_}`, busy: true, bad: false }; send({ t: 'list', k: P.k, id: src === 'all' ? '*' : at, q: text[src].trim(), from: 0, many: keep ? Math.min(400, Math.max(PAGE, P.rows.length)) : PAGE }); if (!keep) fill(); }
-function more() { if (src === 'yt' || P.busy || P.rows.length >= P.total || list.scrollTop + list.clientHeight < list.scrollHeight - 700) return; P.busy = true; send({ t: 'list', k: P.k, id: src === 'all' ? '*' : at, q: text[src].trim(), from: P.rows.length, many: PAGE }); }
+function more() {
+  if (src === 'yt') {
+    if (!yt.more || yt.more_busy || !yt.rows.length || list.scrollTop + list.clientHeight < list.scrollHeight - 300) return;
+    yt.more_busy = true; send({ t: 'ytmore' }); return;
+  }
+  if (P.busy || P.rows.length >= P.total || list.scrollTop + list.clientHeight < list.scrollHeight - 700) return;
+  P.busy = true; send({ t: 'list', k: P.k, id: src === 'all' ? '*' : at, q: text[src].trim(), from: P.rows.length, many: PAGE });
+}
 list.addEventListener('scroll', more, { passive: true });
 const enter = (p) => { at = p; load(); list.scrollTop = 0; }, ask = () => { if (text.yt.trim() && yt.net !== false) { send({ t: 'yt', q: text.yt.trim() }); q.blur(); } }; go.onclick = ask;
 q.oninput = () => { text[src] = q.value; if (src !== 'yt') { clearTimeout(q.wait); q.wait = setTimeout(() => { list.scrollTop = 0; load(); }, 160); } }; q.onkeydown = (e) => { if (e.key === 'Enter') src === 'yt' ? ask() : q.blur(); };
@@ -139,7 +146,7 @@ function paint() {
   const l = S.on.join() + S.pads.join(); if (l !== lit) { lit = l; for (const b of B) { const id = b.dataset.b; b.classList.toggle(/hc\d/.test(id) ? 'set' : 'on', S.on.includes(id)); const p = id.match(/^pad(\d)$/); if (p) put(b, S.pads[p[1] - 1]); if (/play$/.test(id)) put(b, S.on.includes(id) ? 'Pausa' : 'Play'); } if (shown === 'L') warn(); } for (const f of F) if (!held.has(f.dataset.f) && S.v[f.dataset.f] != null) f.put(S.v[f.dataset.f]); dirty = true;
 }
 const say = (m, ms) => { put($('#off'), m); $('#off').hidden = false; clearTimeout(say.t); if (ms) say.t = setTimeout(() => { $('#off').hidden = true; }, ms); };
-const es = new EventSource(`/events?k=${K}`), hear = (t, f) => es.addEventListener(t, (e) => f(JSON.parse(e.data))); hear('state', (d) => { S = d; paint(); }); hear('list', got); hear('lib', () => { P.need = true; if (shown === 'L' && src === 'all' && list.scrollTop < 200) { P.need = false; load(true); } }); hear('yt', (d) => { yt = d; if (src === 'yt') fill(); }); hear('msg', (m) => { if (m) say(m, 2500); });
+const es = new EventSource(`/events?k=${K}`), hear = (t, f) => es.addEventListener(t, (e) => f(JSON.parse(e.data))); hear('state', (d) => { S = d; paint(); }); hear('list', got); hear('lib', () => { P.need = true; if (shown === 'L' && src === 'all' && list.scrollTop < 200) { P.need = false; load(true); } }); hear('yt', (d) => { yt = d; if (src === 'yt') { fill(); more(); } }); hear('msg', (m) => { if (m) say(m, 2500); });
 for (const n of N) hear(`wave${n}`, (w) => { const d = D[n]; d.tiles.clear(); d.wave = w.n ? { n: w.n, cps: w.cps, lo: bytes(w.lo), mi: bytes(w.mi), hi: bytes(w.hi) } : null; dirty = true; });
 es.onopen = () => { $('#off').hidden = true; }; es.onerror = () => { say('Sin conexión con tu computadora. Reintentando…'); for (const n of N) D[n].rate = 0; };
 aim('A'); turn('all'); requestAnimationFrame(frame); const wake = () => navigator.wakeLock?.request('screen').catch(() => {}); document.addEventListener('visibilitychange', () => { if (!document.hidden) { dirty = true; wake(); } }); wake();

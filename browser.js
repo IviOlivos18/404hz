@@ -156,6 +156,7 @@ const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 const ytNote = (message) => { $('#yt-note').textContent = message; };
 const ytBin = () => $('#ybin').value.trim() || 'yt-dlp';
 let youtubeRows = [], youtubeSearch = 0, pendingYoutubeLink = null, youtubeLinkBusy = false;
+let youtubeQuery = '', youtubeOffset = 0, youtubeHasMore = false, youtubeLoadingMore = false;
 function youtubeRefId(value) {
   if (!value) return null;
   try {
@@ -200,11 +201,18 @@ function paintYoutubeResults() {
     return tr;
   }));
   $('#yt-results').hidden = youtubeRows.length === 0;
+  const more = $('#yt-more');
+  if (more) {
+    more.hidden = youtubeRows.length === 0 || (!youtubeHasMore && !youtubeLoadingMore);
+    more.disabled = youtubeLoadingMore;
+    more.textContent = youtubeLoadingMore ? 'Cargando más resultados…' : 'Cargar más resultados';
+  }
 }
 async function searchYoutube(query) {
   query = query.trim();
   if (!query) return;
   const request = ++youtubeSearch, id = youtubeRefId(query), local = id && youtubeLocal(id);
+  youtubeQuery = query; youtubeOffset = 0; youtubeHasMore = false; youtubeLoadingMore = false;
   youtubeRows = id ? [{ id, title: local?.title || 'Vídeo de YouTube', artist: local?.artist, dur: local?.dur }] : [];
   paintYoutubeResults();
   if (local) return ytNote('Audio vinculado. Arrastra la pista a un plato.');
@@ -213,11 +221,32 @@ async function searchYoutube(query) {
   try {
     const rows = await ask(host.ytSearch(ytBin(), query));
     if (request !== youtubeSearch) return;
-    if (rows.length || !id) youtubeRows = rows;
+    if (rows.length || !id) {
+      youtubeRows = rows; youtubeOffset = rows.length; youtubeHasMore = !id && rows.length >= 50;
+    }
     paintYoutubeResults();
     ytNote(youtubeRows.length ? 'Arrastra a un plato. Si hace falta, elige el archivo de audio.' : 'No encontré resultados.');
   } catch (e) {
     if (request === youtubeSearch) ytNote(id ? 'Puedes vincular un archivo aunque falten los datos del vídeo.' : e.message);
+  }
+}
+async function moreYoutube() {
+  if (!host || youtubeLoadingMore || !youtubeHasMore) return;
+  const request = youtubeSearch, query = youtubeQuery;
+  youtubeLoadingMore = true; paintYoutubeResults();
+  try {
+    const rows = await ask(host.ytSearch(ytBin(), query, youtubeOffset));
+    if (request !== youtubeSearch) return;
+    const seen = new Set(youtubeRows.map((r) => r.id));
+    for (const row of rows) if (!seen.has(row.id)) { seen.add(row.id); youtubeRows.push(row); }
+    youtubeOffset += rows.length;
+    youtubeHasMore = rows.length >= 50;
+    youtubeLoadingMore = false;
+    paintYoutubeResults();
+    if (rows.length) ytNote('Arrastra a un plato. Si hace falta, elige el archivo de audio.');
+  } catch (e) {
+    if (request !== youtubeSearch) return;
+    youtubeLoadingMore = false; paintYoutubeResults(); ytNote(e.message);
   }
 }
 async function loadYoutubeTrack(d, t) {
@@ -249,6 +278,11 @@ async function linkYoutubeFile(file, request) {
 }
 function initYoutube() {
   $('#yt-search').onsubmit = (e) => { e.preventDefault(); searchYoutube($('#yt-query').value); };
+  $('#yt-more').onclick = () => moreYoutube();
+  $('#yt-results').addEventListener('scroll', () => {
+    const results = $('#yt-results');
+    if (results.scrollTop + results.clientHeight >= results.scrollHeight - 120) moreYoutube();
+  }, { passive: true });
   const file = $('#yt-file');
   file.onchange = (e) => {
     const request = pendingYoutubeLink, audio = e.target.files[0];

@@ -20,8 +20,11 @@ import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.schabi.newpipe.extractor.InfoItem;
+import org.schabi.newpipe.extractor.ListExtractor.InfoItemsPage;
 import org.schabi.newpipe.extractor.MediaFormat;
 import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.Page;
 import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.downloader.Downloader;
 import org.schabi.newpipe.extractor.downloader.Request;
@@ -62,24 +65,40 @@ final class YoutubeAudio {
         }
     }
 
-    /** Resultados de la categoría Canciones: [{id,title,channel,dur}]. */
-    static String search(String query) throws IOException, JSONException {
+    /** Resultados de YouTube tal cual, en su orden: [{id,title,channel,dur}]. */
+    static String search(String query, int limit) throws IOException, JSONException {
         prepare();
+        if (limit <= 0) limit = 50;
+        limit = Math.min(limit, 200);
         JSONArray found = new JSONArray();
         Set<String> seen = new HashSet<>();
         try {
             SearchQueryHandler search = ServiceList.YouTube.getSearchQHFactory().fromQuery(
-                query, List.of(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS), null);
+                query, List.of(YoutubeSearchQueryHandlerFactory.VIDEOS), null);
             SearchInfo results = SearchInfo.getInfo(ServiceList.YouTube, search);
-            for (var item : results.getRelatedItems()) {
-                if (!(item instanceof StreamInfoItem)) continue;
-                StreamInfoItem video = (StreamInfoItem) item;
-                int duration = (int) video.getDuration();
-                String url = video.getUrl();
-                Matcher id = VIDEO_ID.matcher(url);
-                if (duration <= 0 || duration > LONGEST || !id.find() || !seen.add(id.group(1))) continue;
-                found.put(new JSONObject().put("id", id.group(1)).put("title", video.getName())
-                    .put("channel", video.getUploaderName()).put("dur", duration));
+            List<InfoItem> items = results.getRelatedItems();
+            Page page = results.hasNextPage() ? results.getNextPage() : null;
+            int pages = 1;
+            while (true) {
+                for (InfoItem item : items) {
+                    if (found.length() >= limit) break;
+                    if (!(item instanceof StreamInfoItem)) continue;
+                    StreamInfoItem video = (StreamInfoItem) item;
+                    String url = video.getUrl();
+                    Matcher id = VIDEO_ID.matcher(url);
+                    if (!id.find() || !seen.add(id.group(1))) continue;
+                    found.put(new JSONObject().put("id", id.group(1)).put("title", video.getName())
+                        .put("channel", video.getUploaderName()).put("dur", video.getDuration()));
+                }
+                if (found.length() >= limit || page == null || pages >= 12) break;
+                try {
+                    InfoItemsPage<InfoItem> more = SearchInfo.getMoreItems(ServiceList.YouTube, search, page);
+                    items = more.getItems();
+                    page = more.hasNextPage() ? more.getNextPage() : null;
+                } catch (Exception next) {
+                    break;
+                }
+                pages++;
             }
         } catch (IOException error) {
             throw error;

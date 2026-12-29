@@ -57,9 +57,9 @@ public final class MainActivity extends NativeActivity {
     }
 
     /** Se llama desde un hilo de trabajo. Devuelve los resultados, o el motivo del fallo empezando por «!». */
-    public String youtubeSearch(String query) {
+    public String youtubeSearch(String query, int limit) {
         try {
-            return YoutubeAudio.search(query);
+            return YoutubeAudio.search(query, limit);
         } catch (Exception | LinkageError e) {
             return reason(e);
         }

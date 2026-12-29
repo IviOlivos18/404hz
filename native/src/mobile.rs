@@ -381,7 +381,7 @@ impl Mobile {
         let deck = &mut self.decks[d];
         let Some(track) = &mut deck.track else { return };
         if let Some(time) = track.cues[i] {
-            self.sh.send(Cmd::Jump(d, time * self.sr as f64));
+            self.sh.send(Cmd::Seek(d, time * self.sr as f64));
             return;
         }
         track.cues[i] = Some(pos / self.sr as f64);
@@ -701,11 +701,30 @@ impl Mobile {
         #[cfg(target_os = "android")]
         let search = {
             let android = self.android.clone();
-            move |query: &str, _: &str| android.search(query)
+            move |query: &str, _: &str, start: usize| {
+                let rows = android.search(query, start + youtube::PAGE)?;
+                Ok(if start > 0 { rows.into_iter().skip(start).collect() } else { rows })
+            }
         };
         #[cfg(not(target_os = "android"))]
         let search = youtube::search_with_ytdlp;
         self.youtube.begin_search(query, search, move || ctx.request_repaint());
+    }
+
+    /// Pide más resultados debajo de los que ya se ven.
+    fn youtube_more(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        #[cfg(target_os = "android")]
+        let search = {
+            let android = self.android.clone();
+            move |query: &str, _: &str, start: usize| {
+                let rows = android.search(query, start + youtube::PAGE)?;
+                Ok(if start > 0 { rows.into_iter().skip(start).collect() } else { rows })
+            }
+        };
+        #[cfg(not(target_os = "android"))]
+        let search = youtube::search_with_ytdlp;
+        self.youtube.load_more(search, move || ctx.request_repaint());
     }
 
     fn select_youtube(&mut self, d: usize, video: Video) {
@@ -822,6 +841,7 @@ impl Mobile {
                 }
             });
         }
+        let mut more = false;
         egui::ScrollArea::vertical().id_salt("youtube-resultados").show(ui, |ui| {
             for result in &self.youtube.rows {
                 ui.add(egui::Label::new(RichText::new(&result.title).strong()).truncate());
@@ -848,7 +868,25 @@ impl Mobile {
                 });
                 ui.separator();
             }
+            if !self.youtube.rows.is_empty() && (self.youtube.more || self.youtube.more_busy || !self.youtube.more_note.is_empty()) {
+                ui.add_space(4.0);
+                let (label, ready) = if self.youtube.more_busy {
+                    ("Cargando más resultados…".to_owned(), false)
+                } else if !self.youtube.more_note.is_empty() {
+                    (format!("{} · Toca para reintentar", self.youtube.more_note), true)
+                } else {
+                    ("Cargar más resultados".to_owned(), self.youtube.more)
+                };
+                if ready {
+                    let resp = touch(ui, &label, false, pal().hot, true);
+                    let near = resp.rect.top() <= ui.clip_rect().bottom() + 140.0;
+                    if resp.clicked() || (near && self.youtube.more_note.is_empty()) { more = true; }
+                } else {
+                    ui.add_enabled(false, touch_button(&label, false, pal().hot).min_size(vec2(ui.available_width(), TARGET)));
+                }
+            }
         });
+        if more { self.youtube_more(&ctx); }
         if let Some((d, video)) = selected { self.select_youtube(d, video); }
     }
 

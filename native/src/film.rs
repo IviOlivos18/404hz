@@ -10,13 +10,26 @@ pub fn ffmpeg() -> PathBuf { let p = own(); if p.is_file() { p } else { EXE.into
 fn hidden(p: &Path) -> Command { #[allow(unused_mut)] let mut c = Command::new(p); #[cfg(windows)] std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); c.stdin(Stdio::null()).stderr(Stdio::null()); c }
 pub fn works(p: &Path) -> bool { hidden(p).arg("-version").stdout(Stdio::null()).status().is_ok_and(|s| s.success()) }
 
-/// Sonido de un archivo que el motor propio no entiende, ya a la frecuencia pedida.
-pub fn sound(p: &Path, sr: u32) -> Result<(Vec<f32>, Vec<f32>), String> {
-    let mut c = hidden(&ffmpeg()).args(["-v", "error", "-nostdin", "-i"]).arg(p).args(["-map", "0:a:0", "-t", if crate::library::is_video(p) { "1800" } else { "3600" }, "-ac", "2", "-ar", &sr.to_string(), "-f", "f32le", "-"]).stdout(Stdio::piped()).spawn().map_err(|_| "falta el complemento de vídeo. Instálalo en la pestaña VÍDEO del mezclador".to_owned())?;
+/// Sonido de un archivo que el motor propio no entiende, ya a la frecuencia pedida. Hasta `secs` segundos: descomprimido ocupa mucho.
+pub fn sound(p: &Path, sr: u32, secs: u32) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let mut c = hidden(&ffmpeg()).args(["-v", "error", "-nostdin", "-i"]).arg(p).args(["-map", "0:a:0", "-t", &secs.to_string(), "-ac", "2", "-ar", &sr.to_string(), "-f", "f32le", "-"]).stdout(Stdio::piped()).spawn().map_err(|_| "falta el complemento de vídeo. Instálalo en la pestaña VÍDEO del mezclador".to_owned())?;
     let mut o = c.stdout.take().unwrap(); let (mut l, mut r) = (vec![], vec![]); let mut b = vec![0u8; 1 << 16]; let mut n = 0;
     loop { let k = o.read(&mut b[n..]).map_err(|e| e.to_string())?; if k == 0 { break; } n += k; let full = n / 8 * 8; for f in b[..full].chunks_exact(8) { l.push(f32::from_le_bytes(f[..4].try_into().unwrap())); r.push(f32::from_le_bytes(f[4..].try_into().unwrap())); } b.copy_within(full..n, 0); n -= full; }
     let _ = c.wait(); if l.is_empty() { return Err("el archivo no contiene audio".into()); } Ok((l, r))
 }
+/// Cuánto dura, en segundos, sin abrirlo entero.
+pub fn length(p: &Path) -> Option<f64> {
+    let o = hidden(&ffmpeg()).args(["-hide_banner", "-nostdin", "-i"]).arg(p).stderr(Stdio::piped()).output().ok()?; let s = String::from_utf8_lossy(&o.stderr).into_owned();
+    let t = s.split("Duration: ").nth(1)?.split(',').next()?.to_owned(); t.split(':').try_fold(0.0, |a, x| x.trim().parse::<f64>().ok().map(|x| a * 60.0 + x)).filter(|x| *x > 0.0)
+}
+/// Lo mismo, por pedazos y ya en MP2: un concierto de una hora no cabe descomprimido en memoria. MP2 y no MP3 porque se convierte cuatro veces más rápido y así se llega antes al final.
+pub fn stream(p: &Path) -> Result<(Box<dyn hz404_core::audio::MediaSource>, usize), String> {
+    let mut c = hidden(&ffmpeg()).args(["-v", "error", "-nostdin", "-i"]).arg(p).args(["-map", "0:a:0", "-ac", "2", "-c:a", "mp2", "-b:a", if crate::library::is_video(p) { "256k" } else { "384k" }, "-f", "mp2", "-"]).stdout(Stdio::piped()).spawn().map_err(|_| "falta el complemento de vídeo. Instálalo en la pestaña VÍDEO del mezclador".to_owned())?;
+    let out = c.stdout.take().unwrap(); Ok((hz404_core::audio::piped(Pipe { out, child: c }), 481))
+}
+struct Pipe { out: ChildStdout, child: Child }
+impl Read for Pipe { fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { self.out.read(b) } }
+impl Drop for Pipe { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 
 // ---- Instalación del complemento ----
 const BASE: &str = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/";
@@ -94,6 +107,6 @@ mod tests {
         let p = std::env::temp_dir().join(format!("hz404-{}.mkv", std::process::id())); let ok = hidden(&ffmpeg()).args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:size=320x180:rate=30,format=yuv420p,geq=lum='16+N/2':cb=128:cr=128", "-f", "lavfi", "-i", "sine=f=440:r=44100", "-t", "8", "-c:v", "ffv1", "-c:a", "pcm_s16le"]).arg(&p).status().unwrap(); assert!(ok.success());
         let c = Clip::open(p.clone(), 0.0, false, || {}); let mean = |t: f64| { c.seek(t); let w = (t * FPS + 1e-6) as i64; for _ in 0..600 { if let Some((i, b)) = c.picture() && i == w { return b[W * H / 2 + W / 2] as f64; } thread::sleep(Duration::from_millis(5)); } panic!("no llegó el cuadro {w}") };
         for t in [0.0, 0.5, 1.0, 5.0, 4.5, 1.0, 7.5] { let (v, e) = (mean(t), 16.0 + t * 15.0); assert!((v - e).abs() <= 2.5, "en {t} s: {v}, se esperaba {e}"); }
-        let (l, r) = sound(&p, 48000).unwrap(); assert!((l.len() as f64 / 48000.0 - 8.0).abs() < 0.05 && l.len() == r.len()); assert!(l.iter().fold(0f32, |a, v| a.max(v.abs())) > 0.05); drop(c); let _ = fs::remove_file(p);
+        let (l, r) = sound(&p, 48000, 900).unwrap(); assert!((l.len() as f64 / 48000.0 - 8.0).abs() < 0.05 && l.len() == r.len()); assert!(l.iter().fold(0f32, |a, v| a.max(v.abs())) > 0.05); drop(c); let _ = fs::remove_file(p);
     }
 }

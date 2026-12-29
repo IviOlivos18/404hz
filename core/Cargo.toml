@@ -17,7 +17,7 @@ path = "src/main.rs"
 mp4 = ["symphonia/aac", "symphonia/alac", "symphonia/isomp4"]
 
 [dependencies]
-symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "all-meta", "mp3", "flac", "vorbis", "pcm", "adpcm", "ogg", "wav", "aiff"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "all-meta", "mp2", "mp3", "flac", "vorbis", "pcm", "adpcm", "ogg", "wav", "aiff"] }
 
 [profile.release]
 opt-level = 3

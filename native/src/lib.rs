@@ -6,7 +6,11 @@ mod app;
 mod android;
 mod dsp;
 #[cfg(not(target_os = "android"))]
+mod drives;
+#[cfg(not(target_os = "android"))]
 mod film;
+#[cfg(not(target_os = "android"))]
+mod guard;
 mod library;
 #[cfg(not(target_os = "android"))]
 mod midi;
@@ -70,6 +74,7 @@ pub fn run_desktop() -> eframe::Result {
         viewport: viewport.with_app_id(id),
         ..Default::default()
     };
+    guard::watch();
     eframe::run_native(id, options, Box::new(move |cc| {
         configure_fonts(&cc.egui_ctx);
         if preview {

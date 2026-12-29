@@ -32,8 +32,10 @@ const SIGNALS: [&str; 4] = ["Master", "Audífonos", "Plato A", "Plato B"];
 impl App {
     fn prefs(&self) -> Prefs { let s = &self.store; Prefs { dj: s.dj.clone(), no_hello: s.no_hello, theme: s.theme, own: s.own, view: s.view, off: s.off, wave: s.wave, wave_h: s.wave_h, keymap: s.keymap, keys: s.keys.clone(), start_reset: s.start_reset, hits: s.hits, no_marks: s.no_marks, midi: s.midi.clone() } }
     fn changed(&self) -> bool { self.x.cfg.as_ref().is_some_and(|c| c.routes != self.store.routes || c.old != self.prefs()) }
+    /// Lo elegido no es lo que suena: alguna tarjeta falló y hay que poder intentarlo otra vez.
+    fn silent(&self, l: &[Route]) -> bool { self.routes != l || self.out.as_ref().is_none_or(|o| !o.warn.is_empty()) }
     fn apply(&mut self) {
-        let new = self.prefs(); let Some(c) = &mut self.x.cfg else { return }; c.old = new; c.warn = false; let l = c.routes.clone(); if l != self.store.routes { self.reopen(l.clone()); self.store.routes = l; } self.touch();
+        let new = self.prefs(); let Some(c) = &mut self.x.cfg else { return }; c.old = new; c.warn = false; let l = c.routes.clone(); if l != self.store.routes || self.silent(&l) { self.reopen(l.clone()); self.store.routes = l; } self.touch();
     }
     fn cancel(&mut self, ctx: &egui::Context) {
         let Some(c) = self.x.cfg.take() else { return }; let p = c.old; let look = (p.theme, p.own) != (self.store.theme, self.store.own); if let Some(m) = &mut self.x.midi && p.midi != self.store.midi { m.restore(p.midi.clone()); }
@@ -55,10 +57,10 @@ impl App {
             let body = Rect::from_min_max(pos2(x0, q.top() + 76.0), pos2(q.right() - 22.0, q.bottom() - 66.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(body).id_salt(("cuerpo", self.x.tab)), |ui| { ui.set_clip_rect(body.expand(3.0)); let s = ui.style_mut(); s.spacing.interact_size.y = 28.0; s.spacing.button_padding = vec2(12.0, 5.0); s.spacing.item_spacing.y = 6.0; for f in s.text_styles.values_mut() { f.size = f.size.max(12.0); }
                 match self.x.tab { 1 => self.controller_tab(ui), 2 => self.keys_tab(ui), 3 => self.phone_tab(ui), 4 => self.agenda_body(ui), 5 => self.shop_tab(ui), i => { egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| { ui.set_width(ui.available_width() - 6.0); match i { 0 => self.audio_tab(ui), 6 => self.look_tab(ui), 9 => self.effects_tab(ui), 7 => self.view_tab(ui), _ => self.general_tab(ui) } }); } } });
-            let bar = r(side.right(), q.bottom() - 54.0, q.right() - side.right(), 54.0); ui.painter().hline(bar.x_range(), bar.top(), Stroke::new(1.0, pal().line)); let on = self.changed(); let c = self.x.cfg.as_ref().unwrap();
+            let bar = r(side.right(), q.bottom() - 54.0, q.right() - side.right(), 54.0); ui.painter().hline(bar.x_range(), bar.top(), Stroke::new(1.0, pal().line)); let on = self.changed(); let c = self.x.cfg.as_ref().unwrap(); let again = on || self.silent(&c.routes);
             let (s, k) = if c.warn && on { ("Tienes cambios sin aceptar.", pal().hot) } else if on { ("Hay cambios sin aceptar.", pal().dim) } else { ("", pal().dim) }; text(ui, pos2(x0, bar.center().y), Align2::LEFT_CENTER, s, font(12.0), k, 270.0);
-            let y = bar.top() + 10.0; let x = q.right() - 22.0; let off = |l: Look| if on { l } else { Look { ink: mix(pal().panel, pal().dim, 0.6), ..l } };
-            if button_as(ui, r(x - 116.0, y, 116.0, 34.0), "aceptar", "Aceptar", Look { fill: pal().col[0], ink: pal().well, strong: true, font: 13.0, ..flat() }, "").clicked() { end = Some(0); } if button_as(ui, r(x - 224.0, y, 100.0, 34.0), "aplicar", "Aplicar", off(Look { font: 13.0, ..hollow() }), "").clicked() && on { end = Some(1); } if button_as(ui, r(x - 332.0, y, 100.0, 34.0), "cancelar", "Cancelar", Look { font: 13.0, ..hollow() }, "").clicked() { end = Some(2); }
+            let y = bar.top() + 10.0; let x = q.right() - 22.0; let off = |l: Look| if again { l } else { Look { ink: mix(pal().panel, pal().dim, 0.6), ..l } };
+            if button_as(ui, r(x - 116.0, y, 116.0, 34.0), "aceptar", "Aceptar", Look { fill: pal().col[0], ink: pal().well, strong: true, font: 13.0, ..flat() }, "").clicked() { end = Some(0); } if button_as(ui, r(x - 224.0, y, 100.0, 34.0), "aplicar", "Aplicar", off(Look { font: 13.0, ..hollow() }), "").clicked() && again { end = Some(1); } if button_as(ui, r(x - 332.0, y, 100.0, 34.0), "cancelar", "Cancelar", Look { font: 13.0, ..hollow() }, "").clicked() { end = Some(2); }
         }); if !open { self.settings = false; }
         match end { Some(1) => self.apply(), Some(k) => { if self.x.wiz.is_some() { self.stop_learning(""); } if k == 0 { self.apply(); self.x.cfg = None; } else { self.cancel(ctx); } self.settings = false; } None => {} }
     }

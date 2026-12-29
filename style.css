@@ -365,6 +365,7 @@ header { justify-content:space-between; } .brand h1 { margin-right:6px; } .hbtn 
 #yt-results tbody tr:active { cursor:grabbing; }
 #yt-results td:last-child { min-width:118px; }
 #yt-results td:last-child button { min-height:22px; }
+#yt-more { width:100%; min-height:32px; }
 .yt-config { padding:4px 9px 6px; margin-top:auto; color:var(--dim); font-size:11px; border-top:1px solid var(--edge); }
 .yt-config summary { cursor:pointer; }
 .yt-config .ybin { max-width:420px; }

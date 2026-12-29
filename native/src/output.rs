@@ -131,8 +131,16 @@ pub fn open(name: Option<&str>, mode: Mode, sh: Arc<Shared>) -> Result<Output, S
     desk.next.store(1, Relaxed); Ok(Output { _streams: vec![o.stream], sr: desk.rate().unwrap_or(o.sr), channels: o.channels, name: o.name, latency_ms: o.latency_ms, warn: String::new() })
 }
 /// Abre todas las tarjetas de la tabla. Manda la del Master; si una secundaria falla se avisa en `warn` y el resto suena.
+/// Si la del Master no se deja abrir (en Linux, casi siempre porque ya la usa el sistema), el Master sale por la del sistema y los audífonos siguen en la suya.
 #[cfg(not(target_os = "android"))]
 pub fn open_routes(l: &[Route], sh: Arc<Shared>, desk: &Arc<Desk>) -> Result<Output, String> {
+    let e = match open_exact(l, sh.clone(), desk) { Ok(o) => return Ok(o), Err(e) => e };
+    let main = l.iter().find(|r| r.src == MASTER).or(l.first()).and_then(|r| r.card.clone());
+    if main.is_none() || !l.iter().any(|r| r.card != main) || l.iter().any(|r| r.card == main && r.needs() > 2) { return Err(e); }
+    let other: Vec<Route> = l.iter().map(|r| Route { card: r.card.clone().filter(|_| r.card != main), ..r.clone() }).collect(); eprintln!("sonido: {}: {e}; el Master va por la del sistema", main.unwrap_or_default()); open_exact(&other, sh, desk)
+}
+#[cfg(not(target_os = "android"))]
+fn open_exact(l: &[Route], sh: Arc<Shared>, desk: &Arc<Desk>) -> Result<Output, String> {
     let me = desk.last.fetch_add(1, Relaxed) + 1;
     let main = l.iter().find(|r| r.src == MASTER).or(l.first()).ok_or("la tabla de sonido está vacía")?.card.clone(); let mut side: Vec<Option<String>> = vec![]; for r in l { if r.card != main && !side.contains(&r.card) { side.push(r.card.clone()); } }
     let plan = |c: &Option<String>| l.iter().filter(|r| r.card == *c).map(|r| (r.src, r.to)).collect::<Vec<_>>(); let need = |c: &Option<String>| l.iter().filter(|r| r.card == *c).map(Route::needs).max();
@@ -164,7 +172,7 @@ mod tests {
     use super::*;
     /// Al pasar el motor a otra tarjeta no se pierde ni se repite una muestra, también con otra frecuencia.
     #[test] fn el_motor_sigue_al_cambiar_de_tarjeta() {
-        let sh = Shared::new(); let desk = Desk::new(); desk.settle(48000.0, &sh); let l: Vec<f32> = (0..480000).map(|i| (std::f64::consts::TAU * 440.0 * i as f64 / 48000.0).sin() as f32 * 0.5).collect(); sh.send(crate::mixer::Cmd::Load(0, Arc::new(crate::dsp::Pcm { r: l.clone(), l }), 120.0, 0.0)); sh.send(crate::mixer::Cmd::Cross(0.0)); sh.send(crate::mixer::Cmd::Play(0, true));
+        let sh = Shared::new(); let desk = Desk::new(); desk.settle(48000.0, &sh); let l: Vec<f32> = (0..480000).map(|i| (std::f64::consts::TAU * 440.0 * i as f64 / 48000.0).sin() as f32 * 0.5).collect(); sh.send(crate::mixer::Cmd::Load(0, Arc::new(crate::dsp::Pcm { r: l.clone(), l, far: None }), 120.0, 0.0)); sh.send(crate::mixer::Cmd::Cross(0.0)); sh.send(crate::mixer::Cmd::Play(0, true));
         for (step, jump) in [(1.0, 0.045), (48000.0 / 44100.0, 0.05)] { let mut g = desk.lock(); let m = g.as_mut().unwrap(); let (mut a, mut b) = (Tap::new(1.0, vec![]), Tap::new(step, vec![])); let mut v = vec![]; for i in 0..48128 { v.push(a.next(m, 256 - i % 256)[0][0]); } let p = m.sr; for i in 0..48128 { v.push(b.next(m, 256 - i % 256)[0][0]); } assert_eq!(p, 48000.0); let peak = v[24000..].iter().fold(0f32, |x, y| x.max(y.abs())); assert!(peak > 0.2); let mid = 48128; for (i, w) in v[24000..].windows(2).enumerate() { let at = i + 24000; if step != 1.0 && (mid - 1..mid + 5).contains(&at) { continue; } assert!((w[1] - w[0]).abs() < jump * peak / 0.5 * 1.6, "salto en {at}: {} → {}", w[0], w[1]); } }
     }
     #[test] fn sends_each_signal_to_its_channels() {

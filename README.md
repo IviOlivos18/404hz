@@ -48,9 +48,19 @@ También puedes traer un efecto de imagen en un archivo `.glsl`. Dentro va solo 
 
 Suelta una canción o un sonido sobre un pad del **Sampler** para usarlo ahí. Con el teclado, reproducir, cue, parar y sync tienen una sola tecla cada uno y actúan sobre el plato seleccionado; con Tab cambias de plato. Se ajustan en **Configuración → Teclado**.
 
+Ahí también puedes escribir comandos y darles una tecla. Se unen con `&`, se eligen con `? :` y `while_pressed` los limita a mientras mantienes la tecla:
+
+    deck 1 play & loop 4
+    play ? stop : play
+    eq_low 0% while_pressed
+
+**Lista de comandos** los trae todos, con un ejemplo de cada uno.
+
 ## Cuadrar dos canciones
 
 Con la canción sonando, arrastra la onda o el disco: se adelanta o se atrasa unos milisegundos sin parar. Con Shift haces scratch. En pausa se mueve libre.
+
+Al reproducir, la canción suena tal cual, sin moverse. **Sync** iguala el tempo, y si lo pulsas con las dos sonando también cuadra el ritmo. Automix las cuadra solo.
 
 ## Compilar
 

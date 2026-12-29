@@ -39,7 +39,7 @@ app.whenReady().then(() => {
     return r.canceled ? null : sources.readList(r.filePaths[0]);
   });
   serve('src:read', (_, f) => sources.readTrack(f));
-  serve('yt:version', (_, b) => sources.version(b)); serve('yt:search', (_, b, q) => sources.search(b, q));
+  serve('yt:version', (_, b) => sources.version(b)); serve('yt:search', (_, b, q, start) => sources.search(b, q, Number(start) || 0));
   serve('cat:search', (_, s, q) => catalogs.search(s, q)); serve('cat:album', (_, s, id) => catalogs.album(s, id)); serve('cat:fetch', (_, s, id, f) => catalogs.fetchTrack(s, id, f));
   const place = (name, k) => { try { return { name, path: app.getPath(k) }; } catch { return { name }; } };
   const ready = disk.init(app.getPath('userData'), [place('Música', 'music'), place('Descargas', 'downloads'), place('Vídeos', 'videos'), place('Escritorio', 'desktop')]);
