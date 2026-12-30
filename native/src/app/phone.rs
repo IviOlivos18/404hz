@@ -166,7 +166,7 @@ impl App {
     fn phone_renew(&mut self, ctx: &egui::Context) { self.phone_stop(); self.store.phone_key.clear(); self.phone_on(ctx); }
     /// Lo que el teléfono ve de YouTube: solo lo que se puede cargar desde ahí.
     fn phone_youtube(&self, net: Option<bool>) -> String {
-        let rows: Vec<Value> = self.x.yt.rows.iter().map(|v| { let own = self.youtube_track(v).is_some(); json!({ "id": v.id, "title": v.title, "artist": v.channel, "dur": v.dur, "own": own, "part": self.x.yt.jobs.get(&v.id).map(|j| (j.part() * 100.0) as u32) }) }).collect();
+        let rows: Vec<Value> = self.x.yt.rows.iter().map(|v| { let own = self.youtube_have(&v.id); json!({ "id": v.id, "title": v.title, "artist": v.channel, "dur": v.dur, "own": own, "part": self.x.yt.jobs.get(&v.id).map(|j| (j.part() * 100.0) as u32) }) }).collect();
         let note = if self.x.yt.busy { "Buscando…" } else if rows.is_empty() { &self.x.yt.note } else if !self.x.yt.more_note.is_empty() { &self.x.yt.more_note } else { "" };
         json!({ "note": note, "rows": rows, "net": net, "busy": self.x.yt.busy, "more": self.x.yt.more, "more_busy": self.x.yt.more_busy }).to_string()
     }

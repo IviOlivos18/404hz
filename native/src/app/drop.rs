@@ -5,7 +5,8 @@ use super::yt::To;
 /// Sitio donde se puede soltar. Se apuntan al dibujar cada cuadro.
 #[derive(Clone, PartialEq)]
 pub enum Zone { Deck(usize), /// Automix si es verdadero; si no, la lista de preparación.
-    Side(bool), Karaoke, Pad(usize), List(String), /// Pestaña del panel lateral.
+    Side(bool), Karaoke, Pad(usize), /// El sampler fuera de sus pads.
+    Sounds, List(String), /// Pestaña del panel lateral.
     Tab(usize) }
 #[derive(Default)]
 pub struct Drops { pub zones: Vec<(Rect, Zone)>, at: Option<egui::Pos2> }
@@ -53,13 +54,13 @@ impl App {
         let mut songs = vec![];
         for p in got {
             let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-            if p.is_dir() { self.add_root(p); } else if ["glsl", "frag"].contains(&ext.as_str()) { self.fx_file(&p); } else if ["m3u", "m3u8", "xml"].contains(&ext.as_str()) { self.import_list(&p); }
+            if p.is_dir() { if matches!(to, Some(Zone::Pad(_) | Zone::Sounds)) { self.sounds_folder(p, ctx); } else { self.add_root(p); } } else if ["glsl", "frag"].contains(&ext.as_str()) { self.fx_file(&p); } else if ["m3u", "m3u8", "xml"].contains(&ext.as_str()) { self.import_list(&p); }
             else if library::playable(&p) { songs.push(self.known(&p).unwrap_or_else(|| Track { added: library::now(), ..library::track(&p) })); } else { self.status = format!("404 Hz no abre {}", p.file_name().unwrap_or_default().to_string_lossy()); }
         }
         if !songs.is_empty() { self.put_songs(songs, to); }
     }
     fn put_songs(&mut self, l: Vec<Track>, to: Option<Zone>) {
-        match to { Some(Zone::Deck(d)) => { self.load(d, l[0].clone()); return; } Some(Zone::Pad(k)) => { self.pad_put(k, l[0].path.clone()); return; } _ => {} }
+        match to { Some(Zone::Deck(d)) => { self.load(d, l[0].clone()); return; } Some(Zone::Pad(k)) => { self.sounds_add(l.into_iter().map(|t| t.path).collect(), Some(k)); return; } Some(Zone::Sounds) => { self.sounds_add(l.into_iter().map(|t| t.path).collect(), None); return; } _ => {} }
         for t in &l { self.store.tracks.entry(t.path.clone()).or_insert(t.clone()); } self.work.scan_first(l.iter().filter(|t| t.dur == 0.0 && !t.bad).cloned().collect());
         let what = if l.len() == 1 { format!("{} está", l[0].title) } else { format!("{} pistas están", l.len()) };
         match to {
@@ -78,4 +79,4 @@ impl App {
     }
 }
 /// Lo que recibe cada pestaña del panel lateral.
-fn tab(i: usize) -> Option<Zone> { match i { 0 => Some(Zone::Side(false)), 3 => Some(Zone::Side(true)), 4 => Some(Zone::Karaoke), _ => None } }
+fn tab(i: usize) -> Option<Zone> { match i { 0 => Some(Zone::Side(false)), 2 => Some(Zone::Sounds), 3 => Some(Zone::Side(true)), 4 => Some(Zone::Karaoke), _ => None } }

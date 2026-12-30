@@ -160,7 +160,7 @@ impl App {
         if let Some(d) = (0..2).find(|d| self.playing(*d)) { self.x.p.last = d; } if !self.x.p.karaoke || self.x.start.is_some() || self.playing(0) || self.playing(1) || self.decks.iter().any(|d| d.loading || d.scratching) { return; }
         let l = self.x.p.last; if !self.x.p.go && !(self.decks[l].n > 0.0 && self.pos(l) > self.decks[l].n - 0.1 * self.sr) { return; } self.x.p.go = false; if self.store.queue.is_empty() { return; } let p = self.store.queue.remove(0); self.store.queue.push(p.clone()); if let Some(t) = self.known(&p) { let d = if self.decks[l].n > 0.0 { 1 - l } else { l }; self.x.start = Some((d, p)); self.load(d, t); self.status = "Música de fondo hasta el próximo cantante".into(); }
     }
-    pub fn banks(&mut self, by: isize) { let own: Vec<usize> = (0..PACKS.len() + 1).filter(|i| *i == 0 || *i == PACKS.len() || self.store.got.contains(&format!("pack.{}", PACKS[*i].0))).collect(); let i = own.iter().position(|i| *i == self.store.pack % 4).unwrap_or(0) as isize; self.store.pack = own[(i + by).rem_euclid(own.len() as isize) as usize]; self.touch(); }
+    pub fn banks(&mut self, by: isize) { let l: Vec<usize> = crate::dsp::BLOCKS.iter().copied().chain(self.own_banks()).collect(); let i = l.iter().position(|b| *b == self.bank()).unwrap_or(0) as isize; self.bank_go(l[(i + by).rem_euclid(l.len() as isize) as usize]); }
 }
 #[cfg(test)]
 mod tests { use super::*; #[test] fn versions_share_a_stem() { for (a, b) in [("Tu Es Foutu (Tujamo Remix)", "Tu es foutu"), ("Oh No [Extended Mix]", "Oh, no - Radio Edit"), ("Mi Gente feat. Alguien", "Mi gente")] { assert_eq!(stem(a), stem(b)); } assert_ne!(stem("Bailando"), stem("Bailando sola")); } }

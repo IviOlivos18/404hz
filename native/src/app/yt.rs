@@ -12,6 +12,17 @@ fn plain(s: &str) -> String { s.to_lowercase().split(|c: char| !c.is_alphanumeri
 fn folder() -> PathBuf { dirs::audio_dir().or(dirs::home_dir()).unwrap_or_default().join("404 Hz").join("YouTube") }
 fn names(v: &Video) -> (String, String) { match v.title.split_once(" - ") { Some((a, t)) if !a.trim().is_empty() && !t.trim().is_empty() => (t.trim().into(), a.trim().into()), _ => (v.title.clone(), v.channel.clone()) } }
 
+/// Ruta, título y artista, listos para comparar. Lo que bajó la propia app no cuenta.
+fn names_of<'a>(l: impl Iterator<Item = &'a Track>) -> Vec<(PathBuf, String, String)> { let home = folder(); l.filter(|t| !t.path.starts_with(&home)).map(|t| (t.path.clone(), plain(&t.title), plain(&t.artist))).collect() }
+/// La canción de la biblioteca que es la del vídeo: su título y su artista salen en él.
+fn same(v: &Video, l: &[(PathBuf, String, String)]) -> Option<PathBuf> {
+    let all = format!(" {} {} ", plain(&v.title), plain(&v.channel)); let has = |w: &str| w.len() > 2 && all.match_indices(w).any(|(i, _)| all[..i].ends_with(' ') && all[i + w.len()..].starts_with(' '));
+    l.iter().filter(|(p, a, b)| has(a) && has(b) && p.is_file()).max_by_key(|x| x.1.len()).map(|x| x.0.clone())
+}
+/// Qué resultados ya se tienen, y con qué se hizo la cuenta.
+pub struct Own { map: HashMap<String, Option<PathBuf>>, key: (usize, String, usize, usize, usize, bool), at: Instant, busy: bool, over: (String, Instant), top: String, new: (std::sync::mpsc::Sender<HashMap<String, Option<PathBuf>>>, std::sync::mpsc::Receiver<HashMap<String, Option<PathBuf>>>) }
+impl Default for Own { fn default() -> Self { Self { map: HashMap::new(), key: Default::default(), at: Instant::now(), busy: false, over: (String::new(), Instant::now()), top: String::new(), new: std::sync::mpsc::channel() } } }
+
 impl App {
     pub fn is_youtube(t: &Track) -> bool { t.path.to_str().is_some_and(|p| p.starts_with(MARK)) }
     /// Busca por título o por enlace.
@@ -31,8 +42,21 @@ impl App {
         // Si lo bajó la app en el otro formato, se baja también en el elegido.
         let other = if self.store.yt_mp4 { "mp3" } else { "mp4" }; let wrong = |p: &Path| p.starts_with(folder()) && p.extension().is_some_and(|e| e == other);
         if let Some(p) = self.x.yt.local(&v.id).filter(|p| p.is_file()) { if wrong(p) { return None; } return self.known(p).or_else(|| { let (title, artist) = names(v); Some(Track { path: p.into(), title, artist, size: std::fs::metadata(p).map_or(0, |m| m.len()), added: library::now(), lists: vec!["YouTube".into()], ..Default::default() }) }); }
-        let all = format!(" {} {} ", plain(&v.title), plain(&v.channel));
-        self.store.tracks.values().filter(|t| !t.path.starts_with(folder()) && { let (a, b) = (plain(&t.title), plain(&t.artist)); a.len() > 2 && b.len() > 2 && all.contains(&format!(" {a} ")) && all.contains(&format!(" {b} ")) && t.path.is_file() }).max_by_key(|t| t.title.len()).cloned()
+        if let Some(p) = self.x.yt_own.map.get(&v.id) { return p.as_ref().and_then(|p| self.store.tracks.get(p)).filter(|t| t.path.is_file()).cloned(); }
+        let l = names_of(self.store.tracks.values()); same(v, &l).and_then(|p| self.store.tracks.get(&p)).cloned()
+    }
+    /// ¿Ya se tiene? Es solo consultar: se llama en cada cuadro por cada fila.
+    pub fn youtube_have(&self, id: &str) -> bool { self.x.yt_own.map.get(id).is_some_and(|p| p.is_some()) }
+    /// Compara los resultados con la biblioteca en otro hilo, y solo cuando algo cambió. Hacerlo al dibujar dejaba la ventana a tirones.
+    fn youtube_own(&mut self) {
+        let o = &mut self.x.yt_own; if let Ok(m) = o.new.1.try_recv() { o.map = m; o.busy = false; } if self.x.yt.rows.is_empty() || o.busy { return; }
+        let key = (self.x.yt.rows.len(), self.x.yt.rows.first().map(|v| v.id.clone()).unwrap_or_default(), self.store.tracks.len(), self.x.heard as usize, self.x.yt.jobs.len(), self.store.yt_mp4); let age = o.at.elapsed();
+        // De vez en cuando se repite igual, por si se borró un archivo o se quitó un disco.
+        if age < Duration::from_secs(if key.0 == o.key.0 && key.1 == o.key.1 && key.4 == o.key.4 && key.5 == o.key.5 { if key == o.key { 15 } else { 2 } } else { 0 }) { return; }
+        (o.key, o.busy, o.at) = (key, true, Instant::now()); let raw: Vec<(PathBuf, String, String)> = self.store.tracks.values().map(|t| (t.path.clone(), t.title.clone(), t.artist.clone())).collect();
+        let rows: Vec<(Video, Option<PathBuf>)> = self.x.yt.rows.iter().map(|v| (v.clone(), self.x.yt.local(&v.id).map(PathBuf::from))).collect(); let other = if self.store.yt_mp4 { "mp3" } else { "mp4" }; let (tx, c) = (self.x.yt_own.new.0.clone(), self.x.ctx.clone());
+        std::thread::spawn(move || { let home = folder(); let l: Vec<_> = raw.into_iter().filter(|r| !r.0.starts_with(&home)).map(|r| (r.0, plain(&r.1), plain(&r.2))).collect();
+            let m = rows.into_iter().map(|(v, own)| { let p = match own.filter(|p| p.is_file()) { Some(p) => Some(p).filter(|p| !(p.starts_with(&home) && p.extension().is_some_and(|e| e == other))), None => same(&v, &l) }; (v.id, p) }).collect(); let _ = tx.send(m); c.request_repaint(); });
     }
     /// Lo que viaja con el cursor al arrastrar un resultado.
     pub fn youtube_payload(&self, v: &Video) -> Track { self.youtube_track(v).unwrap_or_else(|| { let (title, artist) = names(v); Track { path: format!("{MARK}{}", v.id).into(), title, artist, dur: v.dur as f64, ..Default::default() } }) }
@@ -51,7 +75,10 @@ impl App {
     pub fn youtube_debug(&self) -> serde_json::Value { serde_json::json!([self.x.yt.rows.len(), self.x.yt.jobs.len(), 0, self.x.yt.note, self.x.yt.rows.iter().map(|v| format!("{} · {}", v.title, v.channel)).collect::<Vec<_>>()]) }
     /// Recoge búsquedas y descargas terminadas.
     pub fn youtube_tick(&mut self) {
-        self.x.yt.poll(); if !self.x.yt.jobs.is_empty() { self.x.ctx.request_repaint_after(Duration::from_millis(100)); }
+        self.x.yt.poll(); self.youtube_own();
+        // Lo más buscado suele ser lo primero: esos dos se preparan sin esperar a que se señalen.
+        let top = self.x.yt.rows.first().map(|v| v.id.clone()).unwrap_or_default(); if self.x.yt_own.top != top { if !self.store.yt_mp4 { for id in self.x.yt.rows.iter().take(2).map(|v| v.id.clone()).collect::<Vec<_>>() { self.x.yt.prepare(&id); } } self.x.yt_own.top = top; }
+        if !self.x.yt.jobs.is_empty() { self.x.ctx.request_repaint_after(Duration::from_millis(100)); }
         // Con unos segundos bajados ya se pone en el plato; lo demás llega mientras suena.
         let ready: Vec<_> = self.x.yt.jobs.iter().filter(|(_, j)| !j.started).filter_map(|(id, j)| match j.to { To::Deck(d, n) => j.ready().map(|l| (id.clone(), d, n, j.video.clone(), l)), _ => None }).collect();
         for (id, d, n, v, (tmp, last, done)) in ready {
@@ -71,7 +98,7 @@ impl App {
 
     /// Resultados en el área derecha del panel inferior.
     pub fn youtube_panel(&mut self, ui: &mut Ui, list: Rect) {
-        let rows: Vec<Video> = self.x.yt.rows.clone(); let mut load = None; let mut pick = None; let mut stop = None;
+        let rows: Vec<Video> = self.x.yt.rows.clone(); let mut over: Option<String> = None; let mut load = None; let mut pick = None; let mut stop = None;
         ui.painter().rect_filled(r(list.left(), list.top(), list.width(), 24.0), 0.0, mix(pal().panel, pal().ink, 0.05)); let end = 214.0;
         text(ui, pos2(list.left() + 74.0, list.top() + 12.0), Align2::LEFT_CENTER, "Título", font(10.0), pal().dim, 100.0); text(ui, pos2(list.right() - end, list.top() + 12.0), Align2::LEFT_CENTER, "Duración", font(10.0), pal().dim, 70.0);
         let body = Rect::from_min_max(pos2(list.left(), list.top() + 25.0), list.max); let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body)); c.spacing_mut().item_spacing.y = 0.0;
@@ -79,14 +106,14 @@ impl App {
         let mut more = false;
         egui::ScrollArea::vertical().id_salt("youtube").auto_shrink(false).show(&mut c, |ui| {
             for (i, v) in rows.iter().enumerate() {
-                let own = self.youtube_track(v).is_some(); let job = self.x.yt.jobs.get(&v.id).map(|j| j.part()); let (q, x) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click_and_drag()); if x.hovered() || i % 2 == 1 { ui.painter().rect_filled(q, 0.0, mix(pal().panel, pal().ink, if x.hovered() { 0.09 } else { 0.03 })); }
+                let (q, x) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click_and_drag()); if !ui.is_rect_visible(q) && !x.dragged() { continue; } let own = self.youtube_have(&v.id); if !own && !self.store.yt_mp4 && x.contains_pointer() { over = Some(v.id.clone()); } let job = self.x.yt.jobs.get(&v.id).map(|j| j.part()); if x.hovered() || i % 2 == 1 { ui.painter().rect_filled(q, 0.0, mix(pal().panel, pal().ink, if x.hovered() { 0.09 } else { 0.03 })); }
                 for d in 0..2 { if button_as(ui, r(q.left() + 9.0 + d as f32 * 32.0, q.top() + 9.0, 28.0, 22.0), ("yta", &v.id, d), ["A", "B"][d], Look { ink: pal().col[d], strong: true, ..hollow() }, ["Cargar en el plato A", "Cargar en el plato B"][d]).clicked() { load = Some((d, v.clone())); } }
                 let w = q.width() - end - 84.0; let (note, tone) = if own { ("En tu biblioteca", pal().col[1]) } else { ("Se baja al cargarla", pal().dim) };
                 text(ui, pos2(q.left() + 74.0, q.top() + 13.0), Align2::LEFT_CENTER, &v.title, font(12.0), pal().ink, w); text(ui, pos2(q.left() + 74.0, q.top() + 29.0), Align2::LEFT_CENTER, &if v.channel.is_empty() { note.to_string() } else { format!("{} · {note}", v.channel) }, font(10.0), tone, w);
                 if v.dur > 0 { text(ui, pos2(q.right() - end, q.center().y), Align2::LEFT_CENTER, &clock(v.dur as f64), mono(11.0), pal().ink, 60.0); } let b = r(q.right() - 134.0, q.top() + 9.0, 124.0, 22.0);
                 if let Some(k) = job { let b = b.with_max_x(b.right() - 28.0); ui.painter().rect(b, 4.0, pal().well, Stroke::new(1.0, pal().line), StrokeKind::Inside); ui.painter().rect_filled(r(b.left() + 1.0, b.top() + 1.0, (b.width() - 2.0) * k, 20.0), 3.0, mix(pal().well, pal().hot, 0.5)); text(ui, b.center(), Align2::CENTER_CENTER, &format!("{:.0} %", k * 100.0), bold(10.5), pal().ink, 80.0); let z = r(b.right() + 4.0, b.top(), 24.0, 22.0); if button_as(ui, z, ("ytx", &v.id), "", hollow(), "Cancelar la descarga").clicked() { stop = Some(v.id.clone()); } glyph(ui, Icon::Cross, z.center(), pal().ink); }
                 else if button_as(ui, b, ("ytl", &v.id), if own { "Cambiar archivo" } else { "Elegir archivo…" }, hollow(), "Usar un archivo de tu equipo para este vídeo").clicked() { pick = Some(v.clone()); }
-                if x.double_clicked() { load = Some(((0..2).find(|d| !self.playing(*d)).unwrap_or(1), v.clone())); } if x.drag_started() || x.dragged() { x.dnd_set_drag_payload(self.youtube_payload(v)); }
+                if x.double_clicked() { load = Some(((0..2).find(|d| !self.playing(*d)).unwrap_or(1), v.clone())); } if x.drag_started() || x.dragged() && !egui::DragAndDrop::has_any_payload(ui.ctx()) { x.dnd_set_drag_payload(self.youtube_payload(v)); }
             }
             if !rows.is_empty() && (self.x.yt.more || self.x.yt.more_busy || !self.x.yt.more_note.is_empty()) {
                 ui.add_space(6.0);
@@ -100,6 +127,8 @@ impl App {
             }
         });
         if more { self.youtube_more(ui.ctx()); }
+        // Al detenerse un momento sobre una, o al apretar, se va preparando: así suena antes al cargarla.
+        match over { Some(id) => { if self.x.yt_own.over.0 != id { self.x.yt_own.over = (id, Instant::now()); } let o = &self.x.yt_own.over; if o.1.elapsed() > Duration::from_millis(250) || ui.input(|i| i.pointer.any_down()) { let id = o.0.clone(); self.x.yt.prepare(&id); } else { ui.ctx().request_repaint_after(Duration::from_millis(260)); } } None => self.x.yt_own.over.0.clear() }
         if let Some(id) = stop { self.x.yt.cancel(&id); } if let Some((d, v)) = load { let t = self.youtube_payload(&v); self.load(d, t); } if let Some(video) = pick { self.pick(Pick::Youtube { video, deck: None }, ui.ctx()); }
     }
 

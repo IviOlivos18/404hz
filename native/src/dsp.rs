@@ -180,9 +180,39 @@ impl Limiter {
     }
 }
 
-pub const PACKS: [(&str, &str, [&str; 8]); 3] = [("Cabina", "Golpes y efectos para cualquier sesión", ["Bombo", "Caja", "Palmas", "Platillo", "Bocina", "Sirena", "Láser", "Subida"]), ("Barrio", "Percusión latina: congas, cencerro, güiro y clave", ["Conga", "Tumba", "Slap", "Timbal", "Cencerro", "Clave", "Güiro", "Maraca"]), ("Recreativa", "Pitidos cuadrados de ocho bits", ["Moneda", "Salto", "Golpe", "Explosión", "Arpegio", "Alarma", "Caída", "Energía"])];
+pub const PACKS: [(&str, &str, [&str; 8]); 6] = [("Cabina", "Golpes y efectos para cualquier sesión", ["Bombo", "Caja", "Palmas", "Platillo", "Bocina", "Sirena", "Láser", "Subida"]), ("Barrio", "Percusión latina: congas, cencerro, güiro y clave", ["Conga", "Tumba", "Slap", "Timbal", "Cencerro", "Clave", "Güiro", "Maraca"]), ("Recreativa", "Pitidos cuadrados de ocho bits", ["Moneda", "Salto", "Golpe", "Explosión", "Arpegio", "Alarma", "Caída", "Energía"]),
+    ("Batería", "Caja de ritmos: graves largos y platillos secos", ["Bombo largo", "Caja seca", "Platillo", "Platillo abierto", "Tom", "Aro", "Palmada", "Cencerro"]), ("Transiciones", "Para pasar de una canción a otra", ["Impacto", "Bajada", "Barrido", "Subida corta", "Al revés", "Redoble", "Freno", "Caída grave"]), ("Fiesta", "Para animar a la gente", ["Bocina doble", "Bocina triple", "Silbato", "Campana", "Rebobinar", "Aplausos", "Patrulla", "Cuenta 4"])];
+/// Sitio de cada sección de fábrica. El 3 es «Mis sonidos» desde la primera versión, y del 8 en adelante van las del usuario.
+pub const BLOCKS: [usize; 6] = [0, 1, 2, 4, 5, 6];
+pub const MINE: usize = 3; pub const FIRST: usize = 8; pub const LAST: usize = 32;
+/// Sección de fábrica de un sitio.
+pub fn pack(block: usize) -> Option<&'static (&'static str, &'static str, [&'static str; 8])> { BLOCKS.iter().position(|b| *b == block).map(|i| &PACKS[i]) }
+fn more(j: usize, sr: f32) -> Vec<f32> {
+    let mut seed = 0x51F1u32.wrapping_add(j as u32 * 6977) | 1; let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed as f32 / u32::MAX as f32 * 2.0 - 1.0 };
+    let dur = [1.2, 0.35, 0.09, 0.5, 0.5, 0.12, 0.5, 0.6, 3.0, 4.0, 1.4, 2.0, 2.0, 2.0, 1.2, 2.2, 1.1, 1.3, 0.9, 2.2, 1.0, 3.0, 2.4, 2.0][j]; let sin = |f: f32, s: f32| (TAU * f * s).sin(); let sq = |f: f32, s: f32| 0.3 * (TAU * f * s).sin().signum(); let n = (dur * sr) as usize;
+    let horn = |s: f32, a: f32, b: f32| if s < a || s > b { 0.0 } else { let t = s - a; 0.2 * [1.0, 1.012, 1.5, 2.01].iter().map(|k| (TAU * 311.0 * k * (t - 0.02 * (-t * 25.0).exp())).sin().signum()).sum::<f32>() * ((b - s) * 40.0).min(1.0) };
+    // `z`: ruido filtrado; `e`: fuerza de los aplausos; `p`: vuelta de la onda cuando cambia el tono.
+    let (mut z, mut e, mut p) = (0.0f32, 0.0f32, 0.0f32); let step = 48000.0 / sr;
+    (0..n).map(|k| {
+        let s = k as f32 / sr; let u = s / dur; let w = rnd(); let mut low = |c: f32| { z += (c * step).min(1.0) * (w - z); z };
+        let x = match j {
+            0 => 0.95 * (TAU * (48.0 * s + 5.0 * (1.0 - (-s * 45.0).exp()))).sin() * (-s * 3.2).exp(), 1 => 0.55 * w * (-s * 20.0).exp() + 0.45 * sin(185.0, s) * (-s * 14.0).exp() + 0.25 * sin(330.0, s) * (-s * 22.0).exp(),
+            2 => 0.6 * (w - low(0.35)) * (-s * 55.0).exp(), 3 => 0.5 * (w - low(0.35)) * (-s * 7.0).exp(), 4 => 0.85 * (TAU * (95.0 * s + 1.2 * (1.0 - (-s * 40.0).exp()))).sin() * (-s * 6.5).exp(), 5 => 0.6 * (sin(1700.0, s) + 0.6 * sin(820.0, s)) * (-s * 60.0).exp(),
+            6 => 0.9 * (w - low(0.12)) * if s < 0.036 { 1.0 - (s * 83.0).fract() } else { 0.7 * (-(s - 0.036) * 11.0).exp() }, 7 => (sq(540.0, s) + sq(800.0, s)) * (-s * 7.0).exp(),
+            8 => 0.8 * (TAU * (38.0 * s + 4.0 * (1.0 - (-s * 14.0).exp()))).sin() * (-s * 1.6).exp() + 1.6 * low(0.08) * (-s * 2.2).exp(), 9 => 1.4 * low(0.6 * (-s * 1.1).exp() + 0.01) * (1.0 - u) + 0.12 * (TAU * (1400.0 * (1.0 - (-s * 0.8).exp()))).sin() * (1.0 - u),
+            10 => { let a = (std::f32::consts::PI * u).sin().powi(2); 1.1 * low(0.03 + 0.5 * a) * a } 11 => (0.35 * w + 0.3 * (TAU * (200.0 * s + 400.0 * s * s)).sin()) * u.powf(1.5), 12 => 0.7 * (w - low(0.3)) * u.powi(3),
+            13 => { let v = 8.0 + 12.0 * s; let t = (8.0 * s + 6.0 * s * s).fract() / v; (0.6 * w + 0.5 * sin(190.0, t)) * (-t * 30.0).exp() * (0.35 + 0.3 * s) } 14 => { let t = s - s * s / (2.0 * dur); (sq(220.0, t) + sq(277.2, t) + sq(329.6, t)) * 0.7 * (1.0 - u).powf(0.3) }
+            15 => 0.9 * (TAU * (26.0 * s + 80.0 * (1.0 - (-s * 1.4).exp()))).sin() * (1.0 - u).powf(0.5), 16 => horn(s, 0.0, 0.25) + horn(s, 0.35, dur), 17 => horn(s, 0.0, 0.16) + horn(s, 0.24, 0.4) + horn(s, 0.48, dur),
+            18 => (0.4 * (TAU * 2350.0 * s + 2.5 * sin(28.0, s)).sin() + 0.05 * w) * (s * 40.0).min(1.0) * ((dur - s) * 20.0).min(1.0), 19 => [(1.0, 0.4, 1.6), (2.0, 0.25, 2.4), (2.76, 0.2, 3.4), (5.4, 0.1, 6.0)].iter().map(|(f, a, k)| a * sin(784.0 * f, s) * (-s * k).exp()).sum(),
+            20 => (sq(1.0, 250.0 * s + 900.0 * s * s) + 0.5 * (w - low(0.2)) * (1.0 - (s * 14.0).fract())) * (1.0 - u).powf(0.4), 21 => { e *= 1.0 - 0.0016 * step; if rnd() > 1.0 - 0.012 * step { e = (e + 0.3).min(1.0); } 0.6 * (w - low(0.15)) * e * (s * 3.0).min(1.0) * ((dur - s) * 1.2).min(1.0) }
+            22 => { p += if (s / 0.3) as usize % 2 == 0 { 660.0 } else { 880.0 } / sr; 0.3 * ((TAU * p).sin() + 0.4 * (TAU * p).sin().signum()) } _ => { let t = s % 0.5; if t < 0.1 { 0.5 * sin(if s < 1.5 { 880.0 } else { 1318.5 }, t) * ((0.1 - t) * 60.0).min(1.0) } else { 0.0 } }
+        };
+        x * ((n - k) as f32 / 200.0).min(1.0)
+    }).collect()
+}
 /// Sonidos del sampler, generados por fórmula: son propios.
 pub fn pad(i: usize, sr: f32) -> Vec<f32> {
+    if i >= 32 { return more(i - 32, sr); } if i >= 24 { return vec![]; }
     let mut seed = 0x9E37u32.wrapping_add(i as u32 * 7919) | 1; let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed as f32 / u32::MAX as f32 * 2.0 - 1.0 };
     let dur = [0.5, 0.3, 0.35, 1.4, 1.1, 2.0, 0.45, 4.0, 0.4, 0.5, 0.2, 0.45, 0.4, 0.14, 0.42, 0.12, 0.45, 0.25, 0.3, 1.0, 0.7, 0.9, 0.9, 1.2][i]; let sin = |f: f32, s: f32| (TAU * f * s).sin(); let sq = |f: f32, s: f32| 0.3 * (TAU * f * s).sin().signum(); let drum = |f: f32, d: f32, k: f32, s: f32| (TAU * (f * s + d * (1.0 - (-s * 40.0).exp()))).sin() * (-s * k).exp(); let n = (dur * sr) as usize;
     (0..n).map(|k| {

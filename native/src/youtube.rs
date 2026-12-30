@@ -48,6 +48,9 @@ pub struct Youtube {
     pub more_note: String,
     #[cfg(not(target_os = "android"))]
     pub jobs: HashMap<String, Job>,
+    /// Fichas pedidas por adelantado.
+    #[cfg(not(target_os = "android"))]
+    ahead: HashMap<String, desktop::Ahead>,
     links: HashMap<String, PathBuf>,
     cache: VecDeque<(String, Instant, Vec<Video>)>,
     serial: u64,
@@ -74,6 +77,8 @@ impl Youtube {
             more_note: String::new(),
             #[cfg(not(target_os = "android"))]
             jobs: HashMap::new(),
+            #[cfg(not(target_os = "android"))]
+            ahead: HashMap::new(),
             links,
             cache: VecDeque::new(),
             serial: 0,
@@ -326,6 +331,27 @@ mod desktop {
     #[derive(Deserialize)]
     struct Got { filepath: PathBuf, title: Option<String>, channel: Option<String>, license: Option<String> }
 
+    /// Ficha de un vídeo pedida antes de cargarlo: `None` mientras llega; dentro, el archivo si salió bien.
+    #[derive(Clone)]
+    pub struct Ahead { at: Instant, file: Arc<std::sync::Mutex<Option<Option<PathBuf>>>> }
+    impl Ahead {
+        /// YouTube tarda unos segundos en dar permiso para bajar. Pidiéndolo al señalar la canción, esa espera ya ha pasado al cargarla.
+        fn ask(id: &str) -> Self {
+            let a = Self { at: Instant::now(), file: Default::default() }; let (out, id) = (a.file.clone(), id.to_owned());
+            std::thread::spawn(move || {
+                let r = tool().args(["--simulate", "--no-playlist", "-f", "bestaudio/best", "-J", "--"]).arg(format!("https://www.youtube.com/watch?v={id}")).stderr(Stdio::null()).output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"{"));
+                let p = r.and_then(|o| { let d = notes(); fs::create_dir_all(&d).ok()?; let p = d.join(format!("{id}.json")); fs::write(&p, o.stdout).ok()?; Some(p) }); *out.lock().unwrap() = Some(p);
+            }); a
+        }
+        /// Espera a que llegue, si está en camino.
+        fn wait(&self, stop: &AtomicBool) -> Option<PathBuf> { loop { if let Some(p) = &*self.file.lock().unwrap() { return p.clone(); } if stop.load(Relaxed) || self.at.elapsed() > Duration::from_secs(30) { return None; } std::thread::sleep(Duration::from_millis(30)); } }
+    }
+    /// Las fichas solo valen para esta sesión.
+    fn notes() -> PathBuf { std::env::temp_dir().join(format!("hz404-yt-{}", std::process::id())) }
+    impl Drop for Youtube { fn drop(&mut self) { if !self.ahead.is_empty() { let _ = fs::remove_dir_all(notes()); } } }
+    /// De dónde se baja: la ficha ya pedida o el enlace.
+    fn from(c: &mut Command, info: Option<&Path>, url: &str) { match info { Some(p) => c.arg("--load-info-json").arg(p), None => c.arg("--").arg(url) }; }
+
     fn download(v: &Video, dir: &Path, mp4: bool, part: &AtomicU32, stop: &AtomicBool) -> Result<PathBuf, String> {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?; let url = format!("https://www.youtube.com/watch?v={}", v.id);
         // Se baja cualquier canción o mezcla, dure lo que dure; solo se descartan los directos. En las largas la imagen baja a 720, que es a lo que se enseña.
@@ -348,10 +374,11 @@ mod desktop {
     /// Nombre de archivo que vale en los tres sistemas.
     fn safe(s: &str) -> String { let s: String = s.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).take(100).collect(); let s = s.trim().trim_start_matches('.').trim(); if s.is_empty() { "Canción".into() } else { s.into() } }
     /// Baja el sonido y lo convierte a MP3 sobre la marcha, para tocarlo sin esperar al final. `None`: no se pudo empezar y hay que bajarla como siempre.
-    fn play_while(v: &Video, dir: &Path, part: &AtomicU32, stop: &AtomicBool, live: &Live) -> Option<Result<PathBuf, String>> {
-        const ENOUGH: u64 = 300_000; if !crate::film::works(&crate::film::ffmpeg()) { return None; } fs::create_dir_all(dir).ok()?; let url = format!("https://www.youtube.com/watch?v={}", v.id);
+    fn play_while(v: &Video, dir: &Path, part: &AtomicU32, stop: &AtomicBool, live: &Live, info: Option<&Path>) -> Option<Result<PathBuf, String>> {
+        const ENOUGH: u64 = 100_000; if !crate::film::works(&crate::film::ffmpeg()) { return None; } fs::create_dir_all(dir).ok()?; let url = format!("https://www.youtube.com/watch?v={}", v.id);
         let last = dir.join(format!("{} [{}].mp3", safe(&v.title), v.id)); let tmp = dir.join(format!("bajando [{}].mp3.part", v.id)); let _ = fs::remove_file(&tmp);
-        let mut get = tool().args(["--no-playlist", "--newline", "--progress", "--progress-template", "download:PARTE %(progress._percent_str)s", "--match-filters", "!is_live", "-f", "bestaudio/best", "-o", "-", "--"]).arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+        let mut get = tool(); get.args(["--no-playlist", "--newline", "--progress", "--progress-template", "download:PARTE %(progress._percent_str)s", "--match-filters", "!is_live", "-f", "bestaudio/best", "-o", "-"]); from(&mut get, info, &url);
+        let mut get = get.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
         let sound = get.stdout.take().unwrap(); let notes = get.stderr.take().unwrap(); let mut ff = Command::new(crate::film::ffmpeg()); #[cfg(windows)] std::os::windows::process::CommandExt::creation_flags(&mut ff, 0x0800_0000);
         let Ok(mut mp3) = ff.args(["-v", "error", "-y", "-i", "pipe:0", "-vn", "-c:a", "libmp3lame"]).args(if v.dur > 3600 { ["-b:a", "192k"] } else { ["-q:a", "0"] }).args(["-flush_packets", "1", "-f", "mp3"]).arg(&tmp).stdin(Stdio::from(sound)).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { let _ = get.kill(); let _ = get.wait(); return None };
         let (tx, rx) = mpsc::channel::<String>(); std::thread::spawn(move || { for l in BufReader::new(notes).split(b'\n').map_while(Result::ok) { let _ = tx.send(String::from_utf8_lossy(&l).trim().to_owned()); } });
@@ -371,7 +398,7 @@ mod desktop {
     #[cfg(test)]
     #[test] fn baja_mezclas_de_horas() {
         if std::env::var_os("HZ404_FALSO").is_none() { return; } let dir = std::env::temp_dir().join(format!("hz404-larga-{}", std::process::id())); let v = Video { id: "xA_bcdE012-".into(), title: "Mezcla".into(), dur: 7200, ..Default::default() }; let live = Live::default();
-        let r = play_while(&v, &dir, &AtomicU32::new(0), &AtomicBool::new(false), &live).unwrap(); assert!(live.lock().unwrap().is_some()); assert!(r.unwrap().is_file()); fs::remove_dir_all(dir).unwrap();
+        let r = play_while(&v, &dir, &AtomicU32::new(0), &AtomicBool::new(false), &live, None).unwrap(); assert!(live.lock().unwrap().is_some()); assert!(r.unwrap().is_file()); fs::remove_dir_all(dir).unwrap();
     }
     /// Quita los trozos de una descarga cancelada.
     fn clean(dir: &Path, id: &str) { for e in fs::read_dir(dir).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.contains(&format!("[{id}]")) && (n.ends_with(".part") || n.ends_with(".ytdl")) { let _ = fs::remove_file(e.path()); } } }
@@ -381,7 +408,13 @@ mod desktop {
     impl Youtube {
         pub fn fetch(&mut self, video: Video, dir: PathBuf, mp4: bool, to: To) {
             if let Some(j) = self.jobs.get_mut(&video.id) { j.to = to; return; } let (part, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false))); let (tx, done) = mpsc::channel(); let (p, s, v) = (part.clone(), stop.clone(), video.clone()); let live = Live::default(); let (l, now) = (live.clone(), matches!(to, To::Deck(..)) && !mp4);
-            std::thread::spawn(move || { let r = if now { play_while(&v, &dir, &p, &s, &l) } else { None }; let _ = tx.send(r.unwrap_or_else(|| download(&v, &dir, mp4, &p, &s))); }); self.jobs.insert(video.id.clone(), Job { video, to, part, stop, done, live, started: false });
+            let ahead = self.ahead.get(&v.id).filter(|a| a.at.elapsed() < Duration::from_secs(3600)).cloned();
+            std::thread::spawn(move || { let r = if now { let info: Option<PathBuf> = ahead.and_then(|a| a.wait(&s)); info.and_then(|i| play_while(&v, &dir, &p, &s, &l, Some(&i))).or_else(|| play_while(&v, &dir, &p, &s, &l, None)) } else { None }; let _ = tx.send(r.unwrap_or_else(|| download(&v, &dir, mp4, &p, &s))); }); self.jobs.insert(video.id.clone(), Job { video, to, part, stop, done, live, started: false });
+        }
+        /// Prepara la canción que se está señalando. Tres a la vez como mucho, para no molestar a YouTube.
+        pub fn prepare(&mut self, id: &str) {
+            if self.jobs.contains_key(id) || self.ahead.get(id).is_some_and(|a| a.at.elapsed() < Duration::from_secs(3600)) || self.ahead.values().filter(|a| a.file.lock().unwrap().is_none()).count() >= 3 { return; }
+            self.ahead.insert(id.into(), Ahead::ask(id));
         }
         pub fn cancel(&self, id: &str) { if let Some(j) = self.jobs.get(id) { j.stop.store(true, Relaxed); } }
         pub fn finished(&mut self) -> Vec<(Job, Result<PathBuf, String>)> {

@@ -82,7 +82,18 @@ impl<R: Read + Send + Sync> MediaSource for Piped<R> { fn is_seekable(&self) -> 
 pub fn piped(r: impl Read + Send + Sync + 'static) -> Box<dyn MediaSource> { Box::new(Piped(r)) }
 /// Un archivo que todavía se está escribiendo: al llegar al final espera a que haya más. `done` pasa a true cuando está completo.
 pub struct Growing { file: std::fs::File, done: Arc<AtomicBool> }
-pub fn growing(p: &std::path::Path, done: Arc<AtomicBool>) -> Result<(Box<dyn MediaSource>, usize), String> { Ok((Box::new(Growing { file: std::fs::File::open(p).map_err(|e| e.to_string())?, done }), 0)) }
+pub fn growing(p: &std::path::Path, done: Arc<AtomicBool>) -> Result<(Box<dyn MediaSource>, usize), String> {
+    let e = |e: std::io::Error| e.to_string(); let mut file = std::fs::File::open(p).map_err(e)?; let mut b = Vec::new(); Read::by_ref(&mut file).take(8192).read_to_end(&mut b).map_err(e)?;
+    let (from, skip) = unfinished(&b); file.seek(SeekFrom::Start(from as u64)).map_err(e)?; Ok((Box::new(Growing { file, done }), skip))
+}
+/// Dónde empieza el sonido de un MP3 a medio escribir, y cuántas muestras sobran al principio.
+/// ffmpeg deja a cero la ficha inicial hasta que acaba; leída así dice «cero de duración» y no se oiría nada hasta tener el archivo entero.
+/// Las muestras son las que mete LAME delante: ya terminado se quitan solas, y así los cues caen en el mismo sitio.
+fn unfinished(b: &[u8]) -> (usize, usize) {
+    let id3 = if b.len() > 10 && &b[..3] == b"ID3" { 10 + b[6..10].iter().fold(0, |n, x| n << 7 | *x as usize & 127) } else { 0 }; let Some(f) = b.get(id3..).filter(|f| f.len() > 200 && f[0] == 255 && f[1] & 0xE0 == 0xE0) else { return (0, 0) };
+    let Some(x) = f[..64].windows(4).position(|w| w == b"Xing" || w == b"Info") else { return (0, 0) }; if f[x + 8..x + 12] != [0; 4] { return (0, 0); }
+    (x + 120..f.len() - 2).find(|i| f[*i] == 255 && f[i + 1] == f[1] && (f[i + 2] ^ f[2]) & 0x0C == 0).map_or((0, 0), |i| (id3 + i, 1105))
+}
 impl Read for Growing {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
         // `done` se mira antes de leer: así no se pierde lo último que se escribió.

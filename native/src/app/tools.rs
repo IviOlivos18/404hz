@@ -78,7 +78,7 @@ impl App {
     /// Repite esos pulsos mientras se mantiene; al soltar sigue donde iría la canción.
     pub fn roll(&mut self, d: usize, beats: f64) { let b = self.beat(d); let g = beats.min(1.0) * b; let f = self.first(d); let s = (f + ((self.pos(d) - f) / g + 1e-3).floor() * g).max(0.0); self.decks[d].lp = None; self.send(Cmd::Roll(d, Some((s, s + beats * b)))); }
     pub fn end_loop(&mut self, d: usize) { let s = &self.sh.deck[d]; self.decks[d].last_loop = Some((s.loop_s.get(), s.loop_e.get())); self.decks[d].lp = None; self.send(Cmd::Loop(d, None)); }
-    pub fn debug_tools(&self) -> serde_json::Value { serde_json::json!({ "page": self.x.page, "lp": [self.decks[0].lp, self.decks[1].lp], "more": self.decks[0].more.iter().map(|f| f.on).collect::<Vec<_>>(), "size": self.x.loop_size, "hello": self.x.hello, "dj": self.store.dj, "routes": self.routes, "kept": self.store.routes, "draft": self.settings, "warn": self.out.as_ref().map(|o| &o.warn), "theme": self.store.theme, "away": self.x.away.len() }) }
+    pub fn debug_tools(&self) -> serde_json::Value { serde_json::json!({ "page": self.x.page, "lp": [self.decks[0].lp, self.decks[1].lp], "more": self.decks[0].more.iter().map(|f| f.on).collect::<Vec<_>>(), "size": self.x.loop_size, "hello": self.x.hello, "dj": self.store.dj, "routes": self.routes, "kept": self.store.routes, "draft": self.settings, "warn": self.out.as_ref().map(|o| &o.warn), "theme": self.store.theme, "away": self.x.away.len(), "bank": self.bank_name(), "banks": self.own_banks().into_iter().map(|b| (self.bank_label(b), (b * 8..b * 8 + 8).filter(|k| self.store.sounds.contains_key(k)).count())).collect::<Vec<_>>() }) }
     pub fn forget_loop(&mut self, d: usize) { self.x.t.start[d] = None; self.x.t.roll[d] = None; }
 }
 

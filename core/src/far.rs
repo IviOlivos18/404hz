@@ -116,7 +116,8 @@ pub enum Step { /// Ya se puede tocar: la canción, su onda hasta ahora y un tem
 /// Lee el archivo poco a poco y va contando lo que encuentra. `secs` es la duración si se sabe; `gentle` deja respirar al equipo; `redo` mide también como antes.
 /// Se detiene solo si, tras `Head`, ya nadie tiene la canción.
 pub fn open(src: Box<dyn MediaSource>, ext: &str, skip: usize, to: u32, secs: f64, gentle: bool, redo: bool, mut tell: impl FnMut(Step)) -> Result<(), String> {
-    const PART: usize = 1 << 18; let q = to as f64; let first = Arc::new(Far::new(to)); let mut link: (Option<Arc<Far>>, Weak<Far>) = (Some(first.clone()), Arc::downgrade(&first)); drop(first);
+    // Lo que aún se está bajando empieza con menos: esperar más no la haría sonar mejor.
+    let start = if src.is_seekable() { 20.0 } else { 8.0 }; const PART: usize = 1 << 18; let q = to as f64; let first = Arc::new(Far::new(to)); let mut link: (Option<Arc<Far>>, Weak<Far>) = (Some(first.clone()), Arc::downgrade(&first)); drop(first);
     let (mut a, mut b, mut items) = (Vec::<f32>::with_capacity(PART + 8192), Vec::<f32>::with_capacity(PART + 8192), Vec::<Item>::new());
     let mut flows: Option<(Flow, Flow)> = None; let (mut l, mut r) = (Vec::<f32>::new(), Vec::<f32>::new());
     let (mut bands, mut rise) = (analysis::Bands::new(q), analysis::Rise::default()); let (mut from, mut end) = (0u32, 0i64); let guess = Cell::new((secs.max(0.0) * q) as usize); let (mut seen, mut work) = (Instant::now(), Instant::now());
@@ -130,7 +131,7 @@ pub fn open(src: Box<dyn MediaSource>, ext: &str, skip: usize, to: u32, secs: f6
         a.clear(); b.clear(); bands.push(&l, &r); rise.push(&l, &r); let len = rise.len();
         { let mut k = f.book.write().unwrap(); if k.params.is_none() { k.params = params.borrow_mut().take(); } k.from = from; k.list.append(items); k.end = end; k.done = last; }
         f.total.store(if last { len } else { len.max(guess.get()) }.min(MAX * B), Relaxed); f.done.store(last, Relaxed);
-        if link.0.is_some() { if last || len as f64 >= 20.0 * q { let w = bands.wave(f.len()); let g = analysis::tempo(&bands.env, q); link.0 = None; tell(Step::Head(f, w, g)); seen = Instant::now(); } }
+        if link.0.is_some() { if last || len as f64 >= start * q { let w = bands.wave(f.len()); let g = analysis::tempo(&bands.env, q); link.0 = None; tell(Step::Head(f, w, g)); seen = Instant::now(); } }
         else {
             if !last && seen.elapsed() > Duration::from_millis(700) { tell(Step::Look(bands.wave(f.len()))); seen = Instant::now(); } let hurry = f.waited(len); drop(f);
             // Si alguien saltó a un punto que aún no se ha leído, no se descansa hasta llegar.
@@ -148,4 +149,19 @@ pub fn open(src: Box<dyn MediaSource>, ext: &str, skip: usize, to: u32, secs: f6
     let env = std::mem::take(&mut bands.env); let len = rise.len(); let (t, p) = analysis::tempo(&env, q); let old = if redo { analysis::tempo_old(&env, q) } else { (0.0, 0.0) }; let fine = analysis::refine_rise(&rise.v, len, q, t, p);
     let key = { let Some(f) = link.1.upgrade() else { return Err(audio::STOPPED.into()) }; let k = f.book.read().unwrap(); let mut d = Reader::default(); let name = analysis::key_of(end.max(0) as usize, rate as f64, |o, n| d.read(&k, o as i64, n).unwrap_or_default()); name };
     tell(Step::Full(Sum { wave: bands.wave(len), old, fine, key, len })); Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Una canción que aún se baja se puede tocar con unos segundos, sin esperar al resto, y sus puntos no se mueven al terminar.
+    /// HZ404_MP3: un MP3 de unos minutos hecho con ffmpeg.
+    #[test] fn una_descarga_suena_antes_de_acabar() {
+        let Some(p) = std::env::var_os("HZ404_MP3") else { return }; let whole = std::fs::read(p).unwrap(); let mut data = whole.clone(); let x = data.windows(4).position(|w| w == b"Xing").unwrap(); data[x + 8..x + 16].fill(0); let next = (x + 120..).find(|i| data[*i] == 255 && data[i + 1] == 0xFB).unwrap(); data[x + 129..next].fill(0);
+        let tmp = std::env::temp_dir().join(format!("hz404-crece-{}.mp3", std::process::id())); let done = Arc::new(AtomicBool::new(false)); let sent = Arc::new(AtomicUsize::new(0));
+        let mut o = std::fs::File::create(&tmp).unwrap(); std::io::Write::write_all(&mut o, &data[..60_000]).unwrap(); let (d, n, all) = (done.clone(), sent.clone(), data.len());
+        let w = thread::spawn(move || { for c in data[60_000..].chunks(40_000) { thread::sleep(Duration::from_millis(20)); std::io::Write::write_all(&mut o, c).unwrap(); n.fetch_add(c.len(), Relaxed); } d.store(true, Release); });
+        let (src, skip) = audio::growing(&tmp, done).unwrap(); let (mut at, mut keep) = (None, None); open(src, "mp3", skip, 48000, 240.0, false, false, |s| if let Step::Head(f, ..) = s { at = Some(sent.load(Relaxed)); keep = Some(f); }).unwrap(); w.join().unwrap(); let _ = std::fs::remove_file(&tmp);
+        let at = at.unwrap(); eprintln!("empieza con {at} de {all}"); assert!(at < all / 8, "{at} de {all}");
+        let f = keep.unwrap(); let (l, _) = audio::open(whole, "mp3", 48000).unwrap(); let k = f.book.read().unwrap(); let (g, _) = Reader::default().read(&k, 480_000, 4096).unwrap(); let e: f32 = g.iter().zip(&l[480_000..]).map(|(a, b)| (a - b).abs()).sum::<f32>() / 4096.0; assert!(e < 1e-3, "corrida: {e}");
+    }
 }

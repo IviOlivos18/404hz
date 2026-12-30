@@ -1052,7 +1052,7 @@ impl Mobile {
                                 .sense(Sense::click_and_drag())).is_pointer_button_down_on()
                             && ui.input(|input| input.pointer.any_pressed()) {
                             // Suena al tocar, no al levantar el dedo.
-                            self.sh.send(Cmd::Pad(pack * 8 + i));
+                            self.sh.send(Cmd::Pad(crate::dsp::BLOCKS[pack] * 8 + i));
                         }
                     }
                 });

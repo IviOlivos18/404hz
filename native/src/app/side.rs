@@ -1,5 +1,6 @@
 //! Panel lateral (Preparación, Automix, Sampler) y configuración.
 use super::*;
+use crate::dsp::{BLOCKS, FIRST, LAST, MINE};
 pub const VIEWS: [(&str, u8); 3] = [("Pro", 0), ("Esencial", GRID | CUES2), ("Biblioteca", GRID | CUES2 | JOG | FX)];
 pub const WAVES: u8 = 1; pub const JOG: u8 = 2; pub const CUES2: u8 = 4; pub const GRID: u8 = 8; pub const FX: u8 = 16; pub const TREE: u8 = 32; pub const SIDE: u8 = 64;
 pub const PARTS: [(u8, &str); 7] = [(WAVES, "Ondas"), (JOG, "Platos giratorios"), (CUES2, "Hot cues 5 a 8"), (GRID, "Pads"), (FX, "Efectos de los platos"), (TREE, "Carpetas"), (SIDE, "Panel lateral")];
@@ -58,21 +59,51 @@ impl App {
         let m = self.x.midi.as_mut().unwrap(); if let Some((id, wait)) = click { if wait { m.learn = None; } else { m.pick(&id, false); } } if let Some(id) = flip { m.invert(&id); self.store.midi = m.saved.clone(); self.touch(); }
         else if self.x.midi.as_ref().unwrap().learn.as_ref().is_some_and(|l| l.id.is_none()) { self.x.midi.as_mut().unwrap().learn = None; }
     }
-    pub fn pad(&mut self, i: usize) { let k = self.pad_id(i); if k >= 24 && !self.x.sounds.contains_key(&k) { self.status = "Este pad está vacío: ponle un sonido".into(); return; } self.sh.send(Cmd::Pad(k)); }
-    pub fn pad_id(&self, i: usize) -> usize { self.store.pack % 4 * 8 + i }
-    pub fn bank_name(&self) -> &'static str { crate::dsp::PACKS.get(self.store.pack % 4).map_or("Mis sonidos", |p| p.0) }
-    pub fn pad_name(&self, i: usize) -> String { let k = self.pad_id(i); if let Some(p) = self.store.sounds.get(&k) { if let Some(t) = self.store.tracks.get(p) { return t.title.clone(); } return p.file_stem().unwrap_or_default().to_string_lossy().into_owned(); } crate::dsp::PACKS.get(k / 8).map_or("+ Añadir".into(), |p| p.2[i].into()) }
+    pub fn pad(&mut self, i: usize) {
+        let k = self.pad_id(i); if self.x.sounds.contains_key(&k) { self.sh.send(Cmd::Pad(k)); return; }
+        if self.store.sounds.contains_key(&k) { self.status = format!("Abriendo {}…", self.pad_name(i)); self.pad_load(k); } else if crate::dsp::pack(k / 8).is_none() { self.status = "Este pad está vacío: ponle un sonido".into(); } else { self.sh.send(Cmd::Pad(k)); }
+    }
+    pub fn pad_id(&self, i: usize) -> usize { self.bank() * 8 + i }
+    /// Sección abierta; si ya no existe, la primera.
+    pub fn bank(&self) -> usize { let b = self.store.pack; if b == MINE || crate::dsp::pack(b).is_some() || self.store.banks.contains_key(&b) { b } else { 0 } }
+    /// Las del usuario, en orden.
+    pub fn own_banks(&self) -> Vec<usize> { std::iter::once(MINE).chain(self.store.banks.keys().copied().filter(|b| (FIRST..LAST).contains(b))).collect() }
+    pub fn bank_label(&self, b: usize) -> String { crate::dsp::pack(b).map(|p| p.0.to_string()).or_else(|| self.store.banks.get(&b).cloned()).unwrap_or("Mis sonidos".into()) }
+    pub fn bank_name(&self) -> String { self.bank_label(self.bank()) }
+    pub fn bank_go(&mut self, b: usize) { self.store.pack = b; self.touch(); self.bank_open(); }
+    /// Abre los sonidos de la sección que se ve. Los de las otras se quedan si caben: así cambiar de sección es inmediato sin llenar la memoria.
+    pub fn bank_open(&mut self) {
+        let b = self.bank(); if self.x.sounds.values().map(|p| p.l.len() * 8).sum::<usize>() > 200_000_000 { for k in self.x.sounds.keys().copied().filter(|k| k / 8 != b).collect::<Vec<_>>() { self.x.sounds.remove(&k); self.send(Cmd::PadSet(k, None)); } }
+        for k in b * 8..b * 8 + 8 { if !self.x.sounds.contains_key(&k) { self.pad_load(k); } }
+    }
+    pub fn bank_new(&mut self, name: &str) -> Option<usize> { let Some(b) = (FIRST..LAST).find(|b| !self.store.banks.contains_key(b)) else { self.status = "Ya no caben más secciones: borra alguna".into(); return None }; self.store.banks.insert(b, name.chars().take(40).collect()); self.touch(); Some(b) }
+    /// Nombre que nadie usa: «Cumbia», «Cumbia 2»…
+    fn bank_free_name(&self, name: &str) -> String { let used: Vec<String> = BLOCKS.iter().copied().chain(self.own_banks()).map(|b| self.bank_label(b)).collect(); std::iter::once(name.to_string()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !used.contains(n)).unwrap() }
+    pub fn bank_delete(&mut self, b: usize) { for k in b * 8..b * 8 + 8 { if self.store.sounds.contains_key(&k) { self.pad_drop(k); } } if b == MINE { self.store.banks.remove(&b); return; } self.store.banks.remove(&b); self.bank_go(MINE); }
+    /// Reparte sonidos: el primero en el pad `at`, si se soltó en uno, y los demás en los huecos de una sección propia. Si no caben, abre otra.
+    pub fn sounds_add(&mut self, l: Vec<PathBuf>, at: Option<usize>) {
+        let n = l.len(); let mut l = l.into_iter(); if let Some(k) = at && let Some(p) = l.next() { self.pad_put(k, p); } let left: Vec<PathBuf> = l.collect();
+        let own = self.own_banks(); let free = |me: &Self, b: usize| (b * 8..b * 8 + 8).find(|k| !me.store.sounds.contains_key(k)); let mut b = if own.contains(&self.bank()) { self.bank() } else { own.iter().copied().find(|b| free(self, *b).is_some()).unwrap_or(MINE) }; let base = self.bank_label(b); let mut first = None; let mut put = at.is_some() as usize;
+        for p in left { let k = match free(self, b) { Some(k) => k, None => { let name = self.bank_free_name(&base); let Some(x) = self.bank_new(&name) else { break }; b = x; b * 8 } }; self.store.sounds.insert(k, p); first.get_or_insert(k / 8); put += 1; }
+        if at.is_none() && let Some(b) = first { self.store.pack = b; } self.touch(); self.bank_open(); let place = at.map_or(first.unwrap_or(b), |k| k / 8);
+        if put < n { return; } self.status = if n == 1 { format!("Sonido puesto en {}", self.bank_label(place)) } else if let (Some(_), Some(o)) = (at, first) && o != place { format!("Uno puesto en {}; los demás, en {}", self.bank_label(place), self.bank_label(o)) } else { format!("{n} sonidos puestos en {}", self.bank_label(place)) };
+    }
+    /// Una carpeta soltada en el sampler es una sección con su nombre. Se lee en otro hilo.
+    pub fn sounds_folder(&mut self, p: PathBuf, ctx: &egui::Context) { let (tx, c) = (self.x.folders.0.clone(), ctx.clone()); self.status = "Leyendo la carpeta…".into(); std::thread::spawn(move || { let l: Vec<PathBuf> = library::list(&p).1.into_iter().map(|t| t.path).take(64).collect(); let _ = tx.send((p.file_name().unwrap_or_default().to_string_lossy().into_owned(), l)); c.request_repaint(); }); }
+    pub fn pad_name(&self, i: usize) -> String { let k = self.pad_id(i); if let Some(p) = self.store.sounds.get(&k) { if let Some(t) = self.store.tracks.get(p) { return t.title.clone(); } return p.file_stem().unwrap_or_default().to_string_lossy().into_owned(); } crate::dsp::pack(k / 8).map_or("+ Añadir".into(), |p| p.2[i].into()) }
     /// Pone un archivo en un pad. Se abre en otro hilo; hasta el minuto, para no llenar la memoria.
-    pub fn pad_put(&mut self, k: usize, p: PathBuf) { self.store.sounds.insert(k, p); self.touch(); self.pad_load(k); }
+    pub fn pad_put(&mut self, k: usize, p: PathBuf) { self.x.sounds.remove(&k); self.store.sounds.insert(k, p); self.touch(); self.pad_load(k); }
     pub fn pad_drop(&mut self, k: usize) { self.store.sounds.remove(&k); self.x.sounds.remove(&k); self.send(Cmd::PadSet(k, None)); self.touch(); }
     pub fn pad_load(&mut self, k: usize) {
         let Some(p) = self.store.sounds.get(&k).cloned() else { return }; let (tx, sr) = (self.x.heard_pads.0.clone(), self.sr as u32); std::thread::spawn(move || { let r = crate::library::start(&p, sr, 60).map(|(mut l, mut r)| { let n = l.len().min(r.len()).min(sr as usize * 60); l.truncate(n); r.truncate(n); l.shrink_to_fit(); r.shrink_to_fit(); Arc::new(crate::dsp::Pcm { l, r, far: None }) }); let _ = tx.send((k, p, sr, r)); });
     }
-    pub fn pads_tick(&mut self) { while let Ok((k, p, sr, r)) = self.x.heard_pads.1.try_recv() { if self.store.sounds.get(&k) != Some(&p) || sr != self.sr as u32 { continue; } match r { Ok(s) => { self.x.sounds.insert(k, s.clone()); self.send(Cmd::PadSet(k, Some(s))); } Err(_) => { self.status = format!("No se pudo abrir el sonido {}", p.file_name().unwrap_or_default().to_string_lossy()); self.pad_drop(k); } } } }
+    pub fn pads_tick(&mut self) { while let Ok((k, p, sr, r)) = self.x.heard_pads.1.try_recv() { if self.store.sounds.get(&k) != Some(&p) || sr != self.sr as u32 { continue; } match r { Ok(s) => { self.x.sounds.insert(k, s.clone()); self.send(Cmd::PadSet(k, Some(s))); } Err(_) if !p.exists() => self.status = format!("No encuentro {}: si está en otro disco, conéctalo", p.file_name().unwrap_or_default().to_string_lossy()), Err(_) => { self.status = format!("No se pudo abrir el sonido {}", p.file_name().unwrap_or_default().to_string_lossy()); self.pad_drop(k); } } }
+        while let Ok((name, l)) = self.x.folders.1.try_recv() { if l.is_empty() { self.status = format!("{name} no tiene sonidos"); continue; } let name = self.bank_free_name(&name); let Some(b) = self.bank_new(&name) else { continue }; self.store.pack = b; self.sounds_add(l, None); }
+    }
     /// Menú de un pad: cambiar su sonido o volver al original.
     pub fn pad_menu(&mut self, ui: &mut Ui, i: usize) {
-        let k = self.pad_id(i); ui.set_min_width(190.0); if ui.button("Poner otro sonido…").clicked() { self.pick(Pick::Sound(k), ui.ctx()); ui.close(); } if self.store.sounds.contains_key(&k) && ui.button(if k < 24 { "Volver al sonido original" } else { "Vaciar" }).clicked() { self.pad_drop(k); ui.close(); }
-        ui.weak("También puedes arrastrar aquí\nuna canción de la lista.");
+        let k = self.pad_id(i); ui.set_min_width(190.0); if ui.button("Poner otro sonido…").clicked() { self.pick(Pick::Sound(k), ui.ctx()); ui.close(); } if self.store.sounds.contains_key(&k) && ui.button(if crate::dsp::pack(k / 8).is_some() { "Volver al sonido original" } else { "Vaciar" }).clicked() { self.pad_drop(k); ui.close(); }
+        ui.weak("También puedes arrastrar aquí\ncanciones o tus propios archivos.");
     }
     /// Todo es propio y gratis; instalar solo decide qué aparece en los menús.
     pub fn shop_tab(&mut self, ui: &mut Ui) {
@@ -89,7 +120,6 @@ impl App {
             super::config::group(ui, "Efectos de sonido", |ui| for c in &super::effects::COMBOS { ui.horizontal(|ui| { ui.set_min_height(30.0); let id = format!("sfx.{}", c.0); let has = self.store.got.contains(&id); ui.strong(c.0); ui.weak(c.1); ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !has { if ui.add_sized([84.0, 26.0], egui::Button::new("Instalar")).clicked() { self.store.got.push(id.clone()); self.touch(); } return; }
                 for d in [1, 0] { if ui.add_sized([84.0, 26.0], egui::Button::new(["Usar en A", "Usar en B"][d])).clicked() { self.put_combo(d, c.2, false); self.status = format!("{} listo en el plato {}: enciende sus efectos cuando quieras", c.0, ["A", "B"][d]); } } if ui.button("Desinstalar").clicked() { self.store.got.retain(|g| *g != id); self.touch(); } }); }); });
-            super::config::group(ui, "Packs del sampler", |ui| for (i, (n, d, _)) in crate::dsp::PACKS.iter().enumerate() { if item(ui, self, format!("pack.{n}"), n, d, i == 0, self.store.pack == i) { self.store.pack = i; self.touch(); } });
         });
     }
 }

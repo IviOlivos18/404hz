@@ -59,7 +59,7 @@ impl Channel {
 struct Voice { pad: usize, at: usize, trial: bool }
 
 /// `ch` son los platos que se manejan. En Sandbox son los de ensayo y los del público pasan a `live`.
-pub struct Mixer { live: [Channel; 2], sandbox: bool, t_master: Smooth, t_pad: Smooth, solo: Smooth, mfx: Fx, cut: bool, cross: f32, pub sr: f64, sh: Arc<Shared>, ch: [Channel; 2], master: Smooth, limit: Limiter, cue_a: Smooth, cue_b: Smooth, cue_vol: Smooth, pads: Vec<Vec<f32>>, own: [Option<Arc<Pcm>>; 32], voices: Vec<Voice>, pad_vol: Smooth, since: usize, peak: f32, /// Cada plato por separado, antes de su fader: para un mezclador externo.
+pub struct Mixer { live: [Channel; 2], sandbox: bool, t_master: Smooth, t_pad: Smooth, solo: Smooth, mfx: Fx, cut: bool, cross: f32, pub sr: f64, sh: Arc<Shared>, ch: [Channel; 2], master: Smooth, limit: Limiter, cue_a: Smooth, cue_b: Smooth, cue_vol: Smooth, pads: Vec<Vec<f32>>, own: [Option<Arc<Pcm>>; crate::dsp::LAST * 8], voices: Vec<Voice>, pad_vol: Smooth, since: usize, peak: f32, /// Cada plato por separado, antes de su fader: para un mezclador externo.
     pub tap: [Vec<S>; 2] }
 const STEP: usize = 32;
 /// Cada cuántas muestras se ajusta la velocidad, y cuánto puede cambiarla el plato: un 4 % apenas se nota.
@@ -67,7 +67,7 @@ const EVERY: usize = 768; const NUDGE: f64 = 0.04;
 impl Mixer {
     pub fn new(sr: f64, sh: Arc<Shared>) -> Self {
         let s = sr as f32; let g = |v| Smooth::new(v, s, 0.012);
-        Self { live: [Channel::new(s), Channel::new(s)], sandbox: false, t_master: g(1.0), t_pad: g(0.7), solo: g(0.0), mfx: Fx::new(s), cut: false, cross: 0.5, sr, sh, ch: [Channel::new(s), Channel::new(s)], master: g(1.0), limit: Limiter::new(s), cue_a: g(1.0), cue_b: g(0.0), cue_vol: g(0.8), pads: (0..24).map(|i| pad(i, s)).collect(), own: [const { None }; 32], voices: Vec::with_capacity(32), pad_vol: g(0.7), since: 0, peak: 0.0, tap: [vec![[0.0; 2]; 1024], vec![[0.0; 2]; 1024]] }
+        Self { live: [Channel::new(s), Channel::new(s)], sandbox: false, t_master: g(1.0), t_pad: g(0.7), solo: g(0.0), mfx: Fx::new(s), cut: false, cross: 0.5, sr, sh, ch: [Channel::new(s), Channel::new(s)], master: g(1.0), limit: Limiter::new(s), cue_a: g(1.0), cue_b: g(0.0), cue_vol: g(0.8), pads: (0..56).map(|i| pad(i, s)).collect(), own: [const { None }; crate::dsp::LAST * 8], voices: Vec::with_capacity(32), pad_vol: g(0.7), since: 0, peak: 0.0, tap: [vec![[0.0; 2]; 1024], vec![[0.0; 2]; 1024]] }
     }
     fn command(&mut self, c: Cmd) {
         let sr = self.sr;
@@ -109,7 +109,7 @@ impl Mixer {
             Cmd::CueVol(v) => self.cue_vol.to = v * 1.4,
             Cmd::PadVol(v) => if self.sandbox { &mut self.t_pad } else { &mut self.pad_vol }.to = v.powf(1.6) * 1.5,
             Cmd::Pad(i) => { if self.voices.len() == 32 { self.voices.remove(0); } self.voices.push(Voice { pad: i, at: 0, trial: self.sandbox }); }
-            Cmd::PadSet(i, p) => if i < 32 { self.voices.retain(|v| v.pad != i); if let Some(old) = std::mem::replace(&mut self.own[i], p) { let _ = self.sh.trash.push(old); } }
+            Cmd::PadSet(i, p) => if i < self.own.len() { self.voices.retain(|v| v.pad != i); if let Some(old) = std::mem::replace(&mut self.own[i], p) { let _ = self.sh.trash.push(old); } }
             Cmd::StopPads => { let t = self.sandbox; self.voices.retain(|v| v.trial != t); }
         }
     }
@@ -215,7 +215,7 @@ mod tests {
     #[test] fn effects_are_audible_and_stable() { for (k, name) in FxKind::ALL { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 60.0, 440.0), 120.0, 0.0)); s.send(Cmd::Play(0, true)); let dry = run(&mut m, 2.0).0; let (s2, mut m2) = rig(); s2.send(Cmd::Load(0, track(120.0, 60.0, 440.0), 120.0, 0.0)); s2.send(Cmd::Fx(0, FxSet { kind: k, on: true, amt: 1.0, beats: 0.5 })); s2.send(Cmd::Play(0, true)); let wet = run(&mut m2, 2.0).0;
         let d = dry.iter().zip(&wet).map(|(a, b)| (a[0] - b[0]).abs()).sum::<f32>() / dry.len() as f32; assert!(d > 0.01, "{name}: {d}"); let long = run(&mut m2, 20.0).0; assert!(long.iter().all(|x| x[0].is_finite() && x[0].abs() <= 1.0), "{name}"); } }
     #[test] fn un_pad_acepta_otro_sonido() { let (s, mut m) = rig(); s.send(Cmd::Pad(30)); assert!(rms(&run(&mut m, 0.3).0) < 1e-6, "vacío no suena"); let own = track(120.0, 1.0, 440.0); s.send(Cmd::PadSet(30, Some(own.clone()))); s.send(Cmd::PadSet(0, Some(own.clone()))); s.send(Cmd::Pad(30)); assert!(rms(&run(&mut m, 0.5).0) > 0.02); s.send(Cmd::PadSet(30, None)); run(&mut m, 0.1); assert!(rms(&run(&mut m, 0.3).0) < 1e-4, "al quitarlo calla"); assert!(s.trash.pop().is_some(), "lo viejo no se libera en el hilo de audio"); s.send(Cmd::Pad(0)); assert!(rms(&run(&mut m, 0.5).0) > 0.02); s.send(Cmd::PadSet(0, None)); s.send(Cmd::Pad(0)); assert!(rms(&run(&mut m, 0.3).0) > 0.004, "vuelve el original"); }
-    #[test] fn sampler_plays_and_stops() { let (s, mut m) = rig(); for i in 0..24 { s.send(Cmd::Pad(i)); assert!(rms(&run(&mut m, 1.5).0) > 0.004, "pad {i}"); s.send(Cmd::StopPads); run(&mut m, 0.2); } }
+    #[test] fn sampler_plays_and_stops() { let (s, mut m) = rig(); for i in crate::dsp::BLOCKS.iter().flat_map(|b| b * 8..b * 8 + 8) { s.send(Cmd::Pad(i)); assert!(rms(&run(&mut m, 1.5).0) > 0.004, "pad {i}"); s.send(Cmd::StopPads); run(&mut m, 0.2); } }
     #[test] fn sandbox_never_reaches_the_master() {
         let go = |test: bool| { let (s, mut m) = rig(); for d in 0..2 { s.send(Cmd::Load(d, track(120.0, 60.0, 300.0 + 200.0 * d as f64), 120.0, 0.0)); } s.send(Cmd::Play(0, true)); run(&mut m, 1.0); if test { s.send(Cmd::Sandbox(true)); let (_, c) = run(&mut m, 0.2); assert!(rms(&c) > 0.05, "el ensayo se oye en audífonos"); for c in [Cmd::Cross(1.0), Cmd::Play(1, true), Cmd::Eq(0, 0, 0.0), Cmd::Pitch(0, 0.3), Cmd::Master(0.2), Cmd::Pad(0), Cmd::Load(0, track(90.0, 9.0, 100.0), 90.0, 0.0)] { s.send(c); } } else { run(&mut m, 0.2); } let a = run(&mut m, 2.0).0; if test { assert!(s.live[0].playing.load(Relaxed) && !s.live[1].playing.load(Relaxed) && s.deck[1].playing.load(Relaxed)); s.send(Cmd::Sandbox(false)); s.send(Cmd::Cross(0.5)); } let b = run(&mut m, 1.0).0; (a, b, s.deck[0].pos.get()) };
         let (x, y) = (go(false), go(true)); let far = |a: &[S], b: &[S]| a.iter().zip(b).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max); assert!(far(&x.0, &y.0) < 1e-6 && far(&x.1, &y.1) < 1e-6, "{} {}", far(&x.0, &y.0), far(&x.1, &y.1)); assert_eq!(x.2, y.2);
