@@ -21,11 +21,20 @@ android {
         targetCompatibility JavaVersion.VERSION_17
         coreLibraryDesugaringEnabled true
     }
+    // La misma página que sirve la computadora: así los platos salen antes de conectar.
+    sourceSets { main { assets.srcDir layout.buildDirectory.dir('mando') } }
     buildTypes {
         // Misma firma que las anteriores: si cambia, los teléfonos no aceptan la actualización.
         release { signingConfig signingConfigs.debug }
     }
 }
+
+tasks.register('mando', Copy) {
+    from '../../assets'
+    include 'mando.html', 'JetBrainsMono-*.ttf'
+    into layout.buildDirectory.dir('mando')
+}
+preBuild.dependsOn 'mando'
 
 dependencies {
     implementation 'androidx.core:core:1.15.0'

@@ -36,7 +36,7 @@ pub fn cards() -> Vec<(String, u16)> {
 }
 /// La tarjeta de 4 canales del propio controlador, si la tiene. Los nombres son «Studio 2A, USB Audio» o «Altavoces (Studio 2A)».
 pub fn card_of(controller: &str, cards: &[(String, u16)]) -> Option<String> {
-    let base = controller.to_lowercase().replace(" midi", ""); let base = base.trim(); if base.len() < 4 { return None; } cards.iter().find(|(n, c)| *c >= 4 && n.to_lowercase().contains(base)).map(|x| x.0.clone())
+    let base = crate::midi::model(controller).to_lowercase().replace(" midi", ""); let base = base.trim(); if base.len() < 4 { return None; } cards.iter().find(|(n, c)| *c >= 4 && n.to_lowercase().contains(base)).map(|x| x.0.clone())
 }
 
 fn put<T: SizedSample + FromSample<f32>>(f: &mut [T], s: &Frame, plan: &[(u8, u8)]) {

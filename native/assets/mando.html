@@ -6,7 +6,7 @@
 body{background:var(--bg);color:var(--ink);font:13px/1.25 "Letra",ui-monospace,"Roboto Mono",Menlo,monospace;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 button,input{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;background:var(--key);min-height:42px;padding:0;touch-action:manipulation}button{font-weight:700}button:active{filter:brightness(1.3)}button.on{background:var(--c,var(--hot));border-color:transparent;color:var(--well)}svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .A{--c:var(--a)}.B{--c:var(--b)}.cut{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.dim{color:var(--dim)}
-main{flex:1;min-height:0;position:relative;overflow:hidden;contain:strict}
+main{flex:1;min-height:0;position:relative;overflow:hidden;overflow:clip;contain:strict}
 #cab{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;padding:8px}
 #waves{height:clamp(76px,17%,150px);flex:none;background:var(--well);border:1px solid var(--line);border-radius:6px;overflow:hidden}#waves canvas{display:block;width:100%;height:100%}
 .two{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -32,7 +32,7 @@ nav{flex:none;display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:8px;padding:0
 #list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;margin:0 -12px;padding:0 12px}.r{display:flex;gap:11px;align-items:center;width:100%;min-height:54px;border:0;border-bottom:1px solid color-mix(in srgb,var(--panel) 70%,var(--line));border-radius:0;background:none;text-align:left;font-weight:400;content-visibility:auto;contain-intrinsic-size:auto 54px}.r span{flex:1;min-width:0}.r .t{display:block}.r .s{display:block;font-size:11px;color:var(--dim)}.r em{font-style:normal;font-size:12px;color:var(--dim);flex:none}.r:active{background:var(--key)}.r svg{color:var(--hot)}.r.up{font-weight:700}
 .mix{display:grid;grid-template-columns:1fr 1fr;gap:16px}.ch{display:grid;gap:4px;min-width:0}.ch>b{color:var(--c)}.k{display:grid;grid-template-columns:58px 1fr;align-items:center;font-size:12px;color:var(--dim)}.k .f{height:36px}.ch button{min-height:40px;margin-top:4px}
 .g4{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}.g4 button{min-height:52px}.g4 .set{background:var(--c);color:var(--well);border-color:transparent}.lab{font-size:11px;color:var(--dim)}
-#off{background:var(--hot);color:var(--well);text-align:center;padding:7px 10px;font-weight:700;position:absolute;left:8px;right:8px;top:8px;border-radius:6px;z-index:5}
+.other{flex:none;color:var(--dim);background:none}#off{background:var(--hot);color:var(--well);text-align:center;padding:7px 10px;font-weight:700;position:absolute;left:8px;right:8px;top:8px;border-radius:6px;z-index:5}
 .k.vol{display:none;grid-template-columns:30px 1fr;flex:none}@media(orientation:portrait) and (min-height:621px){.k.vol{display:grid}.play .f{display:none}}
 @media(max-height:620px){#cab{gap:6px;padding:6px}.deck{gap:5px;padding:6px}button{min-height:38px}.song{min-height:32px}}
 @media(orientation:landscape){.b4{grid-template-columns:1fr 1.35fr 1fr 1fr}#waves{height:22%}#xf .f{height:34px}#xf .f.h i{height:28px}nav{padding-bottom:6px}nav button{min-height:40px}.sheet{left:max(0px,50% - 330px);right:max(0px,50% - 330px)}#L{height:100%}.g4{grid-template-columns:repeat(8,1fr)}}
@@ -40,11 +40,20 @@ nav{flex:none;display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:8px;padding:0
 <main><div id="cab"><div id="waves"><canvas></canvas></div><div class="two"></div><div id="xf"><b style="color:var(--a)">A</b><b style="color:var(--b)">B</b></div></div><div id="shade"></div><div id="off" hidden></div></main>
 <nav><button data-p="L" class="main">Canciones</button><button data-p="M">Mezcla</button><button data-p="S">Pads</button></nav>
 <script>
-const K = new URLSearchParams(location.search).get('k'), $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)], main = $('main'), N = ['A', 'B'];
+// Sin clave es la copia que lleva la app: enseña los platos mientras se busca la computadora.
+const K = new URLSearchParams(location.search).get('k'), HERE = !K, APP = HERE || navigator.userAgent.includes('404Hz-app'), $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)], main = $('main'), N = ['A', 'B'];
 for (const b of [0, 1]) new FontFace('Letra', `url(/letra?k=${K}&b=${b})`, { weight: b ? 700 : 400 }).load().then((f) => document.fonts.add(f)).catch(() => {});
 let S = null, busy = false; const held = new Set(), sets = new Map(), queue = [], fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-// Un solo envío a la vez: mantiene el orden y agrupa los movimientos.
-async function flush() { if (busy) return; busy = true; try { while (queue.length || sets.size) { const l = [...queue.splice(0), ...[...sets].map(([id, v]) => ({ t: 'set', id, v }))]; sets.clear(); await fetch(`/cmd?k=${K}`, { method: 'POST', body: JSON.stringify(l), keepalive: true }); } } catch { /* EventSource avisa del corte */ } busy = false; }
+// Canal directo: cada movimiento sale al momento, sin esperar respuesta. Si la red se atasca, se agrupan en vez de hacer cola; si no abre, van por peticiones.
+let ws = null; function link() { if (HERE) return; const w = new WebSocket(`ws://${location.host}/ws?k=${K}`); w.onopen = () => { ws = w; flush(); }; w.onclose = () => { if (ws === w) ws = null; setTimeout(link, 1500); }; }
+async function flush() {
+  if (HERE) { queue.length = 0; sets.clear(); if (navigator.userActivation?.isActive) $('#off').animate?.([{ transform: 'scale(1.04)' }, { transform: 'none' }], 180); return; }
+  if (busy) return; busy = true; try { while (queue.length || sets.size) {
+    const direct = ws?.readyState === 1; if (direct && ws.bufferedAmount > 0) { await new Promise((r) => setTimeout(r, 4)); continue; }
+    const l = [...queue.splice(0), ...[...sets].map(([id, v]) => ({ t: 'set', id, v }))]; sets.clear(); const s = JSON.stringify(l); if (direct && s.length < 15000) ws.send(s); else await fetch(`/cmd?k=${K}`, { method: 'POST', body: s, keepalive: true });
+  } } catch { /* EventSource avisa del corte */ } busy = false;
+}
+link(); setInterval(() => { if (ws?.readyState === 1) ws.send('[]'); }, 1000);
 const send = (m) => { const l = queue.at(-1); if (m.t === 'jog' && l?.t === 'jog' && l.n === m.n) l.v += m.v; else queue.push(m); flush(); };
 const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids); return e; }, put = (e, t) => { if (e.textContent !== t) e.textContent = t; };
 const icon = (d) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path'); s.setAttribute('viewBox', '0 0 20 20'); p.setAttribute('d', d); s.append(p); return s; };
@@ -52,7 +61,7 @@ const I = { dir: 'M2.5 5.5v10h15V7H9.5l-2-2h-5z', up: 'M12 4l-6 6 6 6', x: 'M5 5
 for (const [p, i] of [['L', I.note], ['M', I.mix], ['S', I.pads]]) $(`nav [data-p=${p}]`).prepend(icon(i));
 function btn(id, text, cls) { const b = el('button', cls, text); b.dataset.b = id; b.onpointerdown = (e) => { b.setPointerCapture(e.pointerId); send({ t: 'down', id }); navigator.vibrate?.(8); }; b.onpointerup = b.onpointercancel = () => send({ t: 'up', id }); b.oncontextmenu = (e) => e.preventDefault(); return b; }
 function fad(id, k) { // relativo: tocar no provoca saltos
-  const f = el('div', `f ${k}`, el('i')); f.dataset.f = id; f.val = 0.5; f.put = (v) => { v = Math.max(0, Math.min(1, v)); if (v !== f.val || !f.set) { f.set = true; f.val = v; f.style.setProperty('--v', v); } }; f.put(0.5); let last = 0, tap = 0;
+  const f = el('div', `f ${k}`, el('i')); f.dataset.f = id; f.val = 0.5; f.put = (v) => { v = Math.max(0, Math.min(1, v)); if (v !== f.val || !f.set) { f.set = true; f.val = v; f.style.setProperty('--v', v); } }; f.put(/vol$/.test(id) ? 1 : 0.5); let last = 0, tap = 0;
   f.onpointerdown = (e) => { f.setPointerCapture(e.pointerId); held.add(id); last = k === 'v' ? -e.clientY : e.clientX; const n = Date.now(); if (n - tap < 280 && !/vol$/.test(id)) { f.put(0.5); sets.set(id, 0.5); flush(); } tap = n; };
   f.onpointermove = (e) => { if (!held.has(id)) return; const p = k === 'v' ? -e.clientY : e.clientX; f.put(f.val + (p - last) / (k === 'v' ? f.clientHeight - 20 : f.clientWidth - 20)); last = p; sets.set(id, f.val); flush(); };
   f.onpointerup = f.onpointercancel = () => setTimeout(() => held.delete(id), 250); return f;
@@ -66,7 +75,7 @@ function disc(n) {
 }
 // Cabina: lo que siempre está a mano.
 const D = {}; for (const n of N) {
-  const t = el('span', 't cut', 'Elegir canción'), s = el('span', 's cut', ''), song = el('button', 'song', el('b', '', n), el('span', '', t, s)), bpm = el('span', 'bpm', '–'), left = el('span'), jog = disc(n); song.dataset.song = n; song.onclick = () => { aim(n); open('L'); };
+  const t = el('span', 't cut', 'Elegir canción'), s = el('span', 's cut', 'Toca aquí'), song = el('button', 'song', el('b', '', n), el('span', '', t, s)), bpm = el('span', 'bpm', '–'), left = el('span'), jog = disc(n); song.dataset.song = n; song.onclick = () => { aim(n); open('L'); };
   const deck = el('div', `deck empty ${n}`, song, el('div', 'num', bpm, left), el('div', 'play', el('div', 'jogw', jog), fad(`${n}.vol`, 'v')), el('div', 'k vol', 'Vol', fad(`${n}.vol`, 'h')), el('div', 'b4', btn(`${n}.cue`, 'Cue'), btn(`${n}.play`, 'Play', 'go'), btn(`${n}.sync`, 'Sync'), btn(`${n}.fx`, 'Efecto')));
   D[n] = { deck, t, s, bpm, left, jog, rot: $('.rot', jog), pos: 0, at: 0, rate: 0, err: 0, wave: null, tiles: new Map() }; $('.two').append(deck);
 }
@@ -86,6 +95,7 @@ let css = {}; function draw(t) {
   N.forEach((n, k) => { const d = D[n], y = k * h, p = Math.max(0, where(d, t)), px = W / SHOW, o = S?.d[n]; if (!d.wave || !o) return; const w = px / d.wave.cps, x0 = C - p * px;
     for (let i = Math.max(0, Math.floor(-x0 / w / TILE)); i * TILE < d.wave.n && x0 + i * TILE * w < W; i++) g.drawImage(tile(d, i, w, h, o.tones), x0 + i * TILE * w, y);
     if (o.beat > 0.2) { let b = Math.max(0, Math.ceil((p - SHOW / 2 - o.first) / o.beat)); for (; ; b++) { const x = C + (o.first + b * o.beat - p) * px; if (x > W) break; const bar = b % S.wide === 0, bw = odd(bar ? 2 : 1), l = Math.round((bar ? 9 : 5) * dpr); g.fillStyle = bar ? S.col[n] : css.dim; g.fillRect(x - bw / 2, y, bw, l); g.fillRect(x - bw / 2, y + h - l, bw, l); } }
+    if (o.cue != null) { const x = C + (o.cue - p) * px, cw = odd(2), f = 6 * dpr; g.fillStyle = css.hot; g.fillRect(x - cw / 2, y, cw, h); g.beginPath(); g.moveTo(x - f, y + h); g.lineTo(x + f, y + h); g.lineTo(x, y + h - f * 1.4); g.fill(); }
     for (const [c, k] of o.cues) { const x = C + (c - p) * px, cw = odd(1), f = odd(7); g.fillStyle = k; g.fillRect(x - cw / 2, y, cw, h); g.fillRect(x - f / 2, y, f, f); } });
   g.fillStyle = css.line || '#423e44'; g.fillRect(0, h, W, 1); g.fillStyle = '#fff'; g.fillRect(C - odd(1) / 2, 0, odd(1), H);
 }
@@ -123,7 +133,7 @@ function more() {
 list.addEventListener('scroll', more, { passive: true });
 const enter = (p) => { at = p; load(); list.scrollTop = 0; }, ask = () => { if (text.yt.trim() && yt.net !== false) { send({ t: 'yt', q: text.yt.trim() }); q.blur(); } }; go.onclick = ask;
 q.oninput = () => { text[src] = q.value; if (src !== 'yt') { clearTimeout(q.wait); q.wait = setTimeout(() => { list.scrollTop = 0; load(); }, 160); } }; q.onkeydown = (e) => { if (e.key === 'Enter') src === 'yt' ? ask() : q.blur(); };
-function warn() { let t = '', bad = false, again = false; if (on(`${deck}.play`)) { t = `El plato ${deck} está sonando. Páusalo o elige el otro.`; bad = true; } else if (src === 'yt' && yt.net === false) { t = 'YouTube necesita internet y tu computadora no tiene. Tus canciones y carpetas siguen funcionando por el wifi.'; bad = again = true; } else if (src === 'yt') t = yt.note || (yt.rows.length ? '' : 'Busca una canción o pega un enlace de YouTube. Usa el internet de tu computadora.'); else if (P.bad) t = 'Esa carpeta ya no se puede abrir.'; else if (P.busy && !P.rows.length && !P.dirs.length) t = 'Abriendo…'; else if (!P.rows.length && !P.dirs.length) t = 'No hay canciones aquí.'; if (note.t === t) return; note.t = t; note.className = bad ? 'bad' : ''; note.replaceChildren(t); note.hidden = !t; if (again) { const b = el('button', '', 'Reintentar'); b.onclick = () => { send({ t: 'net' }); }; note.append(b); } }
+function warn() { let t = '', bad = false, again = false; if (HERE) t = 'Aquí sale la música de tu computadora en cuanto se conecte.'; else if (on(`${deck}.play`)) { t = `El plato ${deck} está sonando. Páusalo o elige el otro.`; bad = true; } else if (src === 'yt' && yt.net === false) { t = 'YouTube necesita internet y tu computadora no tiene. Tus canciones y carpetas siguen funcionando por el wifi.'; bad = again = true; } else if (src === 'yt') t = yt.note || (yt.rows.length ? '' : 'Busca una canción o pega un enlace de YouTube. Usa el internet de tu computadora.'); else if (P.bad) t = 'Esa carpeta ya no se puede abrir.'; else if (P.busy && !P.rows.length && !P.dirs.length) t = 'Abriendo…'; else if (!P.rows.length && !P.dirs.length) t = 'No hay canciones aquí.'; if (note.t === t) return; note.t = t; note.className = bad ? 'bad' : ''; note.replaceChildren(t); note.hidden = !t; if (again) { const b = el('button', '', 'Reintentar'); b.onclick = () => { send({ t: 'net' }); }; note.append(b); } }
 function choose(m) { if (on(`${deck}.play`)) { warn(); navigator.vibrate?.([20, 40, 20]); note.animate?.([{ transform: 'translateX(-5px)' }, { transform: 'translateX(5px)' }, { transform: 'none' }], 160); return; } send({ ...m, n: deck }); navigator.vibrate?.(8); close(); }
 const line = (ic, t, s, end, act, cls = '') => { const r = el('button', `r ${cls}`, icon(ic), el('span', '', el('span', 't cut', t), ...(s ? [el('span', 's cut', s)] : [])), ...(end ? [el('em', '', end)] : [])); r.onclick = act; return r; };
 const songRow = (t) => line(I.note, t.title, [t.artist, t.key].filter(Boolean).join(' · '), t.bpm ? t.bpm.toFixed(1) : '', () => choose({ t: 'load', id: t.id }));
@@ -137,7 +147,7 @@ function got(d) { if (d.k !== P.k) return; P.busy = false; P.bad = !!d.bad; P.to
 // Mezcla.
 sheet('M', 'Mezcla', el('div', 'mix', ...N.map((n) => el('div', `ch ${n}`, el('b', '', `Plato ${n}`), ...[['high', 'Agudos'], ['mid', 'Medios'], ['low', 'Graves'], ['filter', 'Filtro'], ['pitch', 'Tempo']].map(([k, t]) => el('div', 'k', t, fad(`${n}.${k}`, 'h'))), btn(`${n}.pfl`, 'Oír en audífonos')))));
 // Pads.
-{ const bank = el('div', 'g4', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => btn(`pad${i}`, ''))), hold = { S: el('div', '', bank, el('div', 'k', 'Nivel', fad('sampvol', 'h'))) }; for (const n of N) hold[n] = el('div', n, el('div', 'lab', 'Hot cues'), el('div', 'g4', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => btn(`${n}.hc${i}`, String(i)))), el('div', 'lab', 'Loop'), el('div', 'g4', btn(`${n}.loop1`, '1'), btn(`${n}.loop4`, '4'), btn(`${n}.loop8`, '8'))); Object.values(hold).forEach((h) => { h.style.cssText = 'display:grid;gap:8px'; });
+{ const bank = el('div', 'g4', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => btn(`pad${i}`, String(i)))), hold = { S: el('div', '', bank, el('div', 'k', 'Nivel', fad('sampvol', 'h'))) }; for (const n of N) hold[n] = el('div', n, el('div', 'lab', 'Hot cues'), el('div', 'g4', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => btn(`${n}.hc${i}`, String(i)))), el('div', 'lab', 'Loop'), el('div', 'g4', btn(`${n}.loop1`, '1'), btn(`${n}.loop4`, '4'), btn(`${n}.loop8`, '8'))); Object.values(hold).forEach((h) => { h.style.cssText = 'display:grid;gap:8px'; });
   const pick = (k) => { tabs.mark(k); for (const x in hold) hold[x].hidden = x !== k; }, tabs = seg('', [['A', 'Plato A', 'A'], ['B', 'Plato B', 'B'], ['S', 'Sampler']], pick); sheet('S', 'Pads', tabs, ...Object.values(hold)); pick('S'); }
 const B = $$('[data-b]'), F = $$('[data-f]'); let skin = '', lit = '';
 function paint() {
@@ -146,8 +156,10 @@ function paint() {
   const l = S.on.join() + S.pads.join(); if (l !== lit) { lit = l; for (const b of B) { const id = b.dataset.b; b.classList.toggle(/hc\d/.test(id) ? 'set' : 'on', S.on.includes(id)); const p = id.match(/^pad(\d)$/); if (p) put(b, S.pads[p[1] - 1]); if (/play$/.test(id)) put(b, S.on.includes(id) ? 'Pausa' : 'Play'); } if (shown === 'L') warn(); } for (const f of F) if (!held.has(f.dataset.f) && S.v[f.dataset.f] != null) f.put(S.v[f.dataset.f]); dirty = true;
 }
 const say = (m, ms) => { put($('#off'), m); $('#off').hidden = false; clearTimeout(say.t); if (ms) say.t = setTimeout(() => { $('#off').hidden = true; }, ms); };
-const es = new EventSource(`/events?k=${K}`), hear = (t, f) => es.addEventListener(t, (e) => f(JSON.parse(e.data))); hear('state', (d) => { S = d; paint(); }); hear('list', got); hear('lib', () => { P.need = true; if (shown === 'L' && src === 'all' && list.scrollTop < 200) { P.need = false; load(true); } }); hear('yt', (d) => { yt = d; if (src === 'yt') { fill(); more(); } }); hear('msg', (m) => { if (m) say(m, 2500); });
+const es = HERE ? { addEventListener() {} } : new EventSource(`/events?k=${K}`), hear = (t, f) => es.addEventListener(t, (e) => f(JSON.parse(e.data))); hear('state', (d) => { S = d; paint(); }); hear('list', got); hear('lib', () => { P.need = true; if (shown === 'L' && src === 'all' && list.scrollTop < 200) { P.need = false; load(true); } }); hear('yt', (d) => { yt = d; if (src === 'yt') { fill(); more(); } }); hear('msg', (m) => { if (m) say(m, 2500); });
 for (const n of N) hear(`wave${n}`, (w) => { const d = D[n]; d.tiles.clear(); d.wave = w.n ? { n: w.n, cps: w.cps, lo: bytes(w.lo), mi: bytes(w.mi), hi: bytes(w.hi) } : null; dirty = true; });
 es.onopen = () => { $('#off').hidden = true; }; es.onerror = () => { say('Sin conexión con tu computadora. Reintentando…'); for (const n of N) D[n].rate = 0; };
+const pair = () => { location.href = 'hz404:conectar'; }; if (APP) $('#off').onclick = pair; window.estado = (t) => say(t);
+if (APP && !HERE) { const b = el('button', 'other', 'Cambiar de computadora'); b.onclick = pair; W.M.append(b); }
 aim('A'); turn('all'); requestAnimationFrame(frame); const wake = () => navigator.wakeLock?.request('screen').catch(() => {}); document.addEventListener('visibilitychange', () => { if (!document.hidden) { dirty = true; wake(); } }); wake();
 </script></body></html>

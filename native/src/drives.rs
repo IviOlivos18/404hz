@@ -1,22 +1,35 @@
 //! Discos externos: vigila cuándo se conectan y se quitan, y en Linux los abre si el escritorio no lo hace.
-use std::{path::PathBuf, sync::mpsc::{Receiver, channel}, thread, time::Duration};
+use std::{collections::HashSet, path::{Path, PathBuf}, sync::{Arc, Mutex, mpsc::{Receiver, channel}}, thread, time::Duration};
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Drive { pub name: String, pub path: PathBuf }
 pub enum News { /// Los que hay ahora, cada vez que cambian.
     Now(Vec<Drive>), /// Uno que no se pudo abrir, y por qué.
-    Failed(String, String) }
+    Failed(String, String), /// Carpetas elegidas por el usuario que ahora no están, porque su disco no está conectado.
+    Away(HashSet<PathBuf>) }
+/// Las de la carpeta personal no dependen de ningún disco.
+pub fn outside(p: &Path) -> bool { !dirs::home_dir().is_some_and(|h| p.starts_with(h)) }
+fn away(l: &Mutex<Vec<PathBuf>>) -> HashSet<PathBuf> { let l = l.lock().unwrap_or_else(|e| e.into_inner()).clone(); l.into_iter().filter(|p| outside(p) && !p.is_dir()).collect() }
 
 /// Mira en otro hilo, para que un disco lento no pare la ventana. Solo avisa si algo cambia.
-pub fn watch(wake: impl Fn() + Send + 'static) -> Receiver<News> {
+pub fn watch(chosen: Arc<Mutex<Vec<PathBuf>>>, wake: impl Fn() + Send + 'static) -> Receiver<News> {
     let (tx, rx) = channel(); thread::spawn(move || {
-        let mut last = vec![]; #[cfg(target_os = "linux")] let mut tried = std::collections::HashSet::new();
+        let mut last = vec![]; let mut gone = None; #[cfg(target_os = "linux")] let mut tried = std::collections::HashSet::new();
         loop {
+            let g = away(&chosen); if gone.as_ref() != Some(&g) { gone = Some(g.clone()); if tx.send(News::Away(g)).is_err() { return; } wake(); }
             #[cfg(target_os = "linux")] for (name, why) in linux::open_new(&mut tried) { if tx.send(News::Failed(name, why)).is_err() { return; } wake(); }
-            let l = list(); if l != last { last = l.clone(); if tx.send(News::Now(l)).is_err() { return; } wake(); }
+            let l = list(); if l != last { last = l.clone(); if tx.send(News::Now(l)).is_err() { return; } wake(); continue; }
             thread::sleep(Duration::from_secs(2));
         }
     }); rx
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn una_carpeta_fijada_solo_esta_con_su_disco() {
+        let d = std::env::temp_dir().join(format!("hz404-disco-{}", std::process::id())); let home = dirs::home_dir().unwrap().join("no-existe-404hz"); let l = Mutex::new(vec![d.clone(), home]);
+        assert_eq!(away(&l), HashSet::from([d.clone()])); std::fs::create_dir(&d).unwrap(); assert!(away(&l).is_empty()); std::fs::remove_dir(&d).unwrap(); assert_eq!(away(&l).len(), 1);
+    }
 }
 #[cfg(target_os = "linux")]
 fn list() -> Vec<Drive> { linux::mounted(&linux::mounts()) }

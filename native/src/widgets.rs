@@ -20,6 +20,13 @@ pub fn set_look(ctx: &egui::Context, theme: usize, own: &[Option<[u8; 3]>; 4]) {
     ctx.all_styles_mut(|s| { let v = &mut s.visuals; v.panel_fill = p.bg; v.window_fill = p.panel; v.window_stroke = Stroke::new(1.0, p.line); v.extreme_bg_color = p.well; v.override_text_color = Some(p.ink); for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] { w.weak_bg_fill = p.well; w.bg_fill = p.well; w.bg_stroke = Stroke::new(1.0, p.line); w.corner_radius = 4.into(); w.expansion = 0.0; } v.widgets.hovered.weak_bg_fill = mix(p.well, p.ink, 0.1); v.selection.bg_fill = mix(p.col[0], p.well, 0.45);
         s.spacing.interact_size.y = 22.0; s.spacing.button_padding = egui::vec2(8.0, 3.0); for (k, f) in s.text_styles.iter_mut() { f.size = if *k == egui::TextStyle::Heading { 13.5 } else { 11.5 }; } });
 }
+/// Más colores para las carpetas, además de los de los cues.
+const TINTS: [u32; 24] = [0xf36d6d, 0xf4d67b, 0xb8f47b, 0x7bf499, 0x7bf4f4, 0x7b99f4, 0xb87bf4, 0xf47bd6, 0xd21e1e, 0xdfaf20, 0x80df20, 0x20df50, 0x20dfdf, 0x2050df, 0x7f20df, 0xdf20af, 0x872222, 0x937725, 0x5c9325, 0x259340, 0x259393, 0x254093, 0x5c2593, 0x932577];
+pub const TINT_COUNT: usize = CUES.len() + TINTS.len();
+const FREE: usize = 1 << 24;
+/// Color guardado de una carpeta: un número de la paleta, o uno elegido a mano.
+pub fn tint(i: usize) -> Color32 { let c = if i >= FREE { (i - FREE) as u32 } else if i < CUES.len() { return CUES[i]; } else { TINTS[(i - CUES.len()) % TINTS.len()] }; Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8) }
+pub fn free_tint(c: Color32) -> usize { FREE | (c.r() as usize) << 16 | (c.g() as usize) << 8 | c.b() as usize }
 pub const CUES: [Color32; 8] = [Color32::from_rgb(0xf0, 0xc9, 0x5a), Color32::from_rgb(0xe8, 0x7a, 0x9f), Color32::from_rgb(0x8f, 0xb8, 0xf0), Color32::from_rgb(0xa8, 0xd4, 0x6f), Color32::from_rgb(0xc7, 0x9b, 0xf0), Color32::from_rgb(0xf2, 0x9a, 0x5b), Color32::from_rgb(0x6f, 0xd3, 0xd6), Color32::from_rgb(0xe6, 0xe0, 0xd8)];
 pub fn mix(a: Color32, b: Color32, k: f32) -> Color32 { let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k) as u8; Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b())) }
 pub fn r(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect::from_min_size(pos2(x, y), vec2(w, h)) }
@@ -79,6 +86,11 @@ pub fn jog(ui: &Ui, c: Pos2, rad: f32, loaded: bool, part: f32, secs: f64, beat:
 }
 pub fn id(s: impl std::hash::Hash + std::fmt::Debug) -> Id { Id::unique(s) }
 
+/// Punto CUE: línea entera con un triángulo abajo. Los hot cues llevan su cuadro arriba, así se distinguen aunque coincidan.
+pub fn cue_line(m: &mut Mesh, x: f32, q: Rect, s: f32) {
+    if x < q.left() - s || x > q.right() + s { return; } let k = pal().hot; m.add_colored_rect(Rect::from_min_max(pos2(x - 1.0, q.top()), pos2(x + 1.0, q.bottom())), k);
+    let n = m.vertices.len() as u32; for p in [pos2(x - s, q.bottom()), pos2(x + s, q.bottom()), pos2(x, q.bottom() - s * 1.4)] { m.colored_vertex(p, k); } m.add_triangle(n, n + 1, n + 2);
+}
 /// Iconos del buscador, dibujados con líneas para que se vean nítidos a cualquier tamaño.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon { Find, Cross, Note, Clock, Match, List, Plus, Import, Folder, Film, Screen, Home, Disk, Pin, Phones, Gear, Mobile, Calendar, Rec, Stop, Chip, Sliders, Keys, Drop, Bag }

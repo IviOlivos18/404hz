@@ -5,9 +5,12 @@ const JUMPS: [(f64, &str); 8] = [(-16.0, "−16"), (-8.0, "−8"), (-4.0, "−4"
 const ROLLS: [f64; 8] = [0.125, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0];
 const PAD_LOOPS: [f64; 8] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 0.0, 0.0];
 const GRIDS: [(&str, &str); 8] = [("−5 ms", "Atrasa la rejilla"), ("+5 ms", "Adelanta la rejilla"), ("÷2", "Mitad de BPM"), ("×2", "Doble de BPM"), ("Aquí", "Pone un pulso en este punto"), ("Tap", "Pulsa al ritmo para medir los BPM"), ("−0,1", "Baja un poco los BPM"), ("+0,1", "Sube un poco los BPM")];
-pub fn beats(b: f64) -> String { match b { 0.125 => "1/8".into(), 0.25 => "1/4".into(), 0.5 => "1/2".into(), 0.75 => "3/4".into(), b => format!("{b}") } }
+pub fn beats(b: f64) -> String { match b { 0.03125 => "1/32".into(), 0.0625 => "1/16".into(), 0.125 => "1/8".into(), 0.25 => "1/4".into(), 0.5 => "1/2".into(), 0.75 => "3/4".into(), b => format!("{b}") } }
+/// Pulsos escritos a mano: «3», «1/2», «0,75» o «1 1/2».
+pub fn typed_beats(s: &str) -> Option<f64> { let one = |t: &str| -> Option<f64> { let n = |x: &str| x.trim().replace(',', ".").parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0); match t.split_once('/') { Some((a, b)) => Some(n(a)? / n(b).filter(|b| *b > 0.0)?), None => n(t) } }; let s = s.trim(); let b = match s.split_once(' ') { Some((a, b)) if b.contains('/') && !a.contains('/') && !b.trim_start().starts_with('/') => one(a)? + one(b)?, _ => one(s)? }; (1.0 / 32.0..=64.0).contains(&b).then_some(b) }
 #[derive(Default)]
-pub struct Tools { start: [Option<f64>; 2], bank: [usize; 2], taps: Vec<Instant>, roll: [Option<usize>; 2] }
+pub struct Tools { /// Lo que se está escribiendo en el tamaño del loop.
+    size: [Option<String>; 2], start: [Option<f64>; 2], bank: [usize; 2], taps: Vec<Instant>, roll: [Option<usize>; 2] }
 
 impl App {
     pub fn deck_tools(&mut self, ui: &mut Ui, d: usize, a: Rect, flip: bool) {
@@ -44,7 +47,7 @@ impl App {
         if ui.input(|i| i.pointer.primary_released()) && let Some(i) = self.x.t.roll[d] { self.pad_press(d, i, false); }
     }
     /// Texto y color encendido de un pad según la página.
-    fn pad_face(&self, d: usize, i: usize) -> (String, Option<Color32>) {
+    pub fn pad_face(&self, d: usize, i: usize) -> (String, Option<Color32>) {
         let col = pal().col[d]; let live = self.sh.deck[d].loop_s.get() >= 0.0; let lp = self.decks[d].lp; match self.x.page[d] {
             0 => { let c = self.decks[d].track.as_ref().and_then(|t| t.cues[i]); (c.map_or(format!("{}", i + 1), clock), c.map(|_| CUES[i])) } 1 => match i { 6 => ("÷2".into(), None), 7 => ("×2".into(), None), _ => (beats(PAD_LOOPS[i]), (live && lp == Some(PAD_LOOPS[i])).then_some(col)) },
             2 => (self.pad_name(i), None), 3 => (JUMPS[i].1.into(), None), 4 => (beats(ROLLS[i]), (self.x.t.roll[d] == Some(i)).then_some(pal().hot)), _ => (GRIDS[i].0.into(), None) }
@@ -61,6 +64,10 @@ impl App {
 
     fn loop_block(&mut self, ui: &mut Ui, d: usize, b: Rect, col: Color32) {
         Self::title(ui, b, "LOOP"); let live = self.sh.deck[d].loop_s.get() >= 0.0; if !live && self.decks[d].lp.is_some() && self.sh.cmds.is_empty() && self.frames % 8 == 0 { self.decks[d].lp = None; } let size = if live { self.decks[d].lp.unwrap_or(self.x.loop_size[d]) } else { self.x.loop_size[d] };
+        // Tamaño escrito a mano: con el loop puesto lo cambia al momento; si no, queda listo para el botón.
+        let mut s = self.x.t.size[d].clone().unwrap_or_else(|| beats(size)); let e = ui.put(r(b.right() - 52.0, b.top() - 3.0, 52.0, 18.0), TextEdit::singleline(&mut s).id(id(["loop-a", "loop-b"][d])).font(font(11.0)).char_limit(8).align(Align2::CENTER_CENTER).margin(egui::Margin { left: 3, right: 3, top: 0, bottom: 0 })).on_hover_text("Escribe los pulsos del loop y pulsa Intro: 3, 1/2, 0,75…");
+        if e.gained_focus() { let mut st = egui::text_edit::TextEditState::load(ui.ctx(), e.id).unwrap_or_default(); st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(s.chars().count())))); st.store(ui.ctx(), e.id); }
+        if e.has_focus() { self.x.t.size[d] = Some(s); } else if e.lost_focus() { self.x.t.size[d] = None; if !ui.input(|i| i.key_pressed(Key::Escape)) { match typed_beats(&s) { Some(n) if n != size => { self.x.loop_size[d] = n; if live { self.set_loop(d, n); } self.status = format!("Loop {}: {} pulsos", ["A", "B"][d], beats(n)); } Some(_) => {} None => self.status = "El loop va de 1/32 a 64 pulsos: 3, 1/2, 0,75…".into() } } }
         let top = b.top() + 21.0; let h = ((b.bottom() - top - 4.0) / 2.0).min(38.0); let w = b.width(); let s = (w * 0.24).min(44.0); if button_as(ui, r(b.left(), top, s, h), ("menos", d), "‹", Look { font: 15.0, ..hollow() }, "La mitad").clicked() { self.loop_key(d, 0.5); } if button_as(ui, r(b.right() - s, top, s, h), ("mas", d), "›", Look { font: 15.0, ..hollow() }, "El doble").clicked() { self.loop_key(d, 2.0); }
         if button_as(ui, r(b.left() + s + 4.0, top, w - 2.0 * s - 8.0, h), ("loop", d), &beats(size), if live { Look { fill: col, ink: pal().well, strong: true, font: 15.0, ..flat() } } else { Look { font: 15.0, strong: true, ..hollow() } }, "Pulsos del loop. Clic: activar o salir").clicked() { if live { self.end_loop(d); } else { self.set_loop(d, size); } }
         let k = (w - 4.0) / 2.0; let y = top + h + 4.0; let ready = self.x.t.start[d].is_some(); if button_as(ui, r(b.left(), y, k, h), ("in", d), "IN", if ready { Look { fill: mix(pal().panel, col, 0.35), edge: col, strong: true, ..flat() } } else { Look { strong: true, ..hollow() } }, "Marca dónde empieza el loop").clicked() { self.loop_in(d); }
@@ -71,6 +78,11 @@ impl App {
     /// Repite esos pulsos mientras se mantiene; al soltar sigue donde iría la canción.
     pub fn roll(&mut self, d: usize, beats: f64) { let b = self.beat(d); let g = beats.min(1.0) * b; let f = self.first(d); let s = (f + ((self.pos(d) - f) / g + 1e-3).floor() * g).max(0.0); self.decks[d].lp = None; self.send(Cmd::Roll(d, Some((s, s + beats * b)))); }
     pub fn end_loop(&mut self, d: usize) { let s = &self.sh.deck[d]; self.decks[d].last_loop = Some((s.loop_s.get(), s.loop_e.get())); self.decks[d].lp = None; self.send(Cmd::Loop(d, None)); }
-    pub fn debug_tools(&self) -> serde_json::Value { serde_json::json!({ "page": self.x.page, "lp": [self.decks[0].lp, self.decks[1].lp], "more": self.decks[0].more.iter().map(|f| f.on).collect::<Vec<_>>(), "size": self.x.loop_size, "hello": self.x.hello, "dj": self.store.dj, "routes": self.routes, "kept": self.store.routes, "draft": self.settings, "warn": self.out.as_ref().map(|o| &o.warn), "theme": self.store.theme }) }
+    pub fn debug_tools(&self) -> serde_json::Value { serde_json::json!({ "page": self.x.page, "lp": [self.decks[0].lp, self.decks[1].lp], "more": self.decks[0].more.iter().map(|f| f.on).collect::<Vec<_>>(), "size": self.x.loop_size, "hello": self.x.hello, "dj": self.store.dj, "routes": self.routes, "kept": self.store.routes, "draft": self.settings, "warn": self.out.as_ref().map(|o| &o.warn), "theme": self.store.theme, "away": self.x.away.len() }) }
     pub fn forget_loop(&mut self, d: usize) { self.x.t.start[d] = None; self.x.t.roll[d] = None; }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test] fn pulsos_escritos_a_mano() { for (s, b) in [("3", Some(3.0)), ("1/2", Some(0.5)), ("0,75", Some(0.75)), (" 1 1/2 ", Some(1.5)), ("6.5", Some(6.5)), ("3 / 4", Some(0.75)), ("0", None), ("65", None), ("1/0", None), ("-4", None), ("hola", None), ("", None)] { assert_eq!(super::typed_beats(s), b, "{s}"); } }
 }

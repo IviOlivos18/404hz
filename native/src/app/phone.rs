@@ -49,14 +49,53 @@ fn unwall() -> Result<(), String> {
 }
 #[derive(Default)]
 struct Wall { on: bool, busy: bool, why: String }
-enum Msg { Cmd(Vec<Value>), Hello, Gone }
+enum Msg { Cmd(Vec<Value>), Hello, Gone, Loose }
 struct Hub { token: String, stop: AtomicBool, conns: AtomicUsize, last: Mutex<HashMap<&'static str, String>>, clients: Mutex<Vec<SyncSender<String>>> }
 pub struct Phone { /// Onda enviada de cada plato, y respuestas que se preparan aparte para no frenar la ventana.
-    waves: [usize; 2], late: (Sender<(&'static str, Value)>, Receiver<(&'static str, Value)>), net: Option<bool>, yt: String, wall: Arc<Mutex<Wall>>, hub: Arc<Hub>, port: u16, rx: Receiver<Msg>, pub url: String, qr: Option<(usize, Vec<bool>)>, checked: Instant, sent: Instant, lib: (Option<(u64, usize, usize)>, Instant), book: (Option<(u64, usize, usize)>, Arc<Vec<Track>>), shelf: Arc<Mutex<(PathBuf, Vec<PathBuf>, Arc<Vec<Track>>)>>, held: HashSet<String>, touched: [bool; 2], pub n: usize }
+    ips: Vec<(Ipv4Addr, &'static str)>, /// Enseñar el código aunque ya haya un teléfono.
+    more: bool, /// La que eligió el usuario si el equipo está en varias redes.
+    ip: Option<Ipv4Addr>, waves: [usize; 2], late: (Sender<(&'static str, Value)>, Receiver<(&'static str, Value)>), net: Option<bool>, yt: String, wall: Arc<Mutex<Wall>>, hub: Arc<Hub>, port: u16, rx: Receiver<Msg>, pub url: String, qr: Option<(usize, Vec<bool>)>, checked: Instant, sent: Instant, lib: (Option<(u64, usize, usize)>, Instant), book: (Option<(u64, usize, usize)>, Arc<Vec<Track>>), shelf: Arc<Mutex<(PathBuf, Vec<PathBuf>, Arc<Vec<Track>>)>>, held: HashSet<String>, touched: [bool; 2], pub n: usize }
 
-fn lan() -> Vec<Ipv4Addr> {
-    let home = |i: &Ipv4Addr| !(i.octets()[0] == 192 && i.octets()[1] == 168 || i.octets()[0] == 10);
-    let mut v: Vec<Ipv4Addr> = if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|i| !i.is_loopback() && !["docker", "br-", "veth", "virbr", "tun", "tap", "tailscale", "wg"].iter().any(|p| i.name.starts_with(p))).filter_map(|i| match i.ip() { std::net::IpAddr::V4(a) if !a.is_link_local() => Some(a), _ => None }).collect(); v.sort_by_key(home); v
+/// ¿Es wifi? El teléfono siempre entra por ahí, también cuando es él quien da la zona wifi.
+fn wireless(name: &str) -> bool { if cfg!(target_os = "linux") { Path::new("/sys/class/net").join(name).join("wireless").exists() } else { let n = name.to_lowercase(); ["wi-fi", "wifi", "wlan", "wireless", "inal"].iter().any(|x| n.contains(x)) } }
+/// Orden de las redes: la zona de un teléfono (iPhone, Android o su cable USB), el wifi, el cable y lo demás.
+fn rank(wifi: bool, a: Ipv4Addr) -> u8 { match a.octets() { [172, 20, 10, _] | [192, 168, 42 | 43, _] => 0, [192, 168, ..] | [10, ..] => 2 - wifi as u8, _ => 4 - wifi as u8 } }
+/// Direcciones de este equipo, con la difusión de cada red.
+fn nets() -> Vec<(Ipv4Addr, Option<Ipv4Addr>, &'static str)> {
+    let mut v: Vec<(u8, Ipv4Addr, Option<Ipv4Addr>, &'static str)> = if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|i| !i.is_loopback() && !["docker", "br-", "veth", "virbr", "tun", "tap", "tailscale", "wg"].iter().any(|p| i.name.starts_with(p))).filter_map(|i| match &i.addr { if_addrs::IfAddr::V4(a) if !a.ip.is_link_local() => { let wifi = wireless(&i.name); let k = rank(wifi, a.ip); Some((k, a.ip, a.broadcast, if k == 0 { "Zona del teléfono" } else if wifi { "Wifi" } else { "Cable" })) }, _ => None }).collect(); v.sort_by_key(|x| x.0); v.into_iter().map(|x| (x.1, x.2, x.3)).collect()
+}
+/// Una dirección por red, con su nombre: si el cable y el wifi van a la misma casa, da igual cuál.
+fn lan() -> Vec<(Ipv4Addr, &'static str)> { let mut v: Vec<(Ipv4Addr, &'static str)> = vec![]; for (ip, _, n) in nets() { if !v.iter().any(|x| x.0.octets()[..3] == ip.octets()[..3]) { v.push((ip, n)); } } v }
+/// Puertas de enlace: cuando el teléfono da la zona wifi, la puerta es él.
+#[cfg(target_os = "linux")]
+fn gates() -> Vec<Ipv4Addr> { let mut v: Vec<Ipv4Addr> = std::fs::read_to_string("/proc/net/route").unwrap_or_default().lines().skip(1).filter_map(|l| { let g = u32::from_str_radix(l.split_whitespace().nth(2)?, 16).ok()?; (g != 0).then(|| Ipv4Addr::from(g.to_le_bytes())) }).filter(|g| g.is_private()).collect(); v.sort(); v.dedup(); v }
+#[cfg(not(target_os = "linux"))]
+fn gates() -> Vec<Ipv4Addr> { vec![] }
+/// Puerto donde el teléfono escucha el anuncio.
+const CALL: u16 = 8786;
+fn hmac(key: &[u8], text: &[u8]) -> Vec<u8> { use sha2::{Digest, Sha256}; let mut k = [0u8; 64]; if key.len() > 64 { k[..32].copy_from_slice(&Sha256::digest(key)); } else { k[..key.len()].copy_from_slice(key); } let part = |x: u8, t: &[u8]| Sha256::new().chain_update(k.map(|b| b ^ x)).chain_update(t).finalize().to_vec(); part(0x5c, &part(0x36, text)) }
+/// «Aquí estoy»: dirección y puerto firmados con la clave, que no viaja. Quien no la tenga no puede hacerse pasar por este equipo.
+fn beacon(token: &str, ip: Ipv4Addr, port: u16) -> String { let t = format!("404HZ1 {ip} {port}"); let m = hexed(&hmac(token.as_bytes(), t.as_bytes())); format!("{t} {m}") }
+fn call_out(hub: &Hub, port: u16) {
+    let mut n = 0u32; while !hub.stop.load(Relaxed) {
+        if n % 3 == 0 || hub.clients.lock().unwrap().is_empty() { let gates = gates(); for (ip, all, _) in nets() { let Ok(s) = std::net::UdpSocket::bind((ip, 0)) else { continue }; let _ = s.set_broadcast(true); let b = beacon(&hub.token, ip, port); for to in all.into_iter().chain(gates.iter().copied()) { let _ = s.send_to(b.as_bytes(), (to, CALL)); } } }
+        n = n.wrapping_add(1); std::thread::sleep(Duration::from_secs(1));
+    }
+}
+/// Solo para el saludo de WebSocket, que lo exige.
+fn sha1(m: &[u8]) -> [u8; 20] {
+    let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]; let mut d = m.to_vec(); d.push(0x80); while d.len() % 64 != 56 { d.push(0); } d.extend((m.len() as u64 * 8).to_be_bytes());
+    for b in d.chunks(64) { let mut w = [0u32; 80]; for (i, c) in b.chunks(4).enumerate() { w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]); } for i in 16..80 { w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1); }
+        let [mut a, mut b, mut c, mut e, mut f] = h; for (i, w) in w.iter().enumerate() { let (x, k) = match i / 20 { 0 => (b & c | !b & e, 0x5a827999), 1 => (b ^ c ^ e, 0x6ed9eba1), 2 => (b & c | b & e | c & e, 0x8f1bbcdc), _ => (b ^ c ^ e, 0xca62c1d6u32) }; let t = a.rotate_left(5).wrapping_add(x).wrapping_add(f).wrapping_add(k).wrapping_add(*w); f = e; e = c; c = b.rotate_left(30); b = a; a = t; }
+        for (h, x) in h.iter_mut().zip([a, b, c, e, f]) { *h = h.wrapping_add(x); } }
+    let mut o = [0; 20]; for (o, h) in o.chunks_mut(4).zip(h) { o.copy_from_slice(&h.to_be_bytes()); } o
+}
+fn shake(key: &str) -> String { b64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes())) }
+/// Un mensaje de texto entero del navegador; nada si se cierra o no es lo esperado.
+fn frame(r: &mut impl Read) -> Option<Vec<u8>> {
+    let mut h = [0; 2]; r.read_exact(&mut h).ok()?; if h[0] != 0x81 || h[1] & 0x80 == 0 { return None; }
+    let n = match h[1] & 0x7f { 126 => { let mut b = [0; 2]; r.read_exact(&mut b).ok()?; u16::from_be_bytes(b) as u64 } 127 => return None, n => n as u64 }; if n > LIMIT { return None; }
+    let mut k = [0; 4]; r.read_exact(&mut k).ok()?; let mut b = vec![0; n as usize]; r.read_exact(&mut b).ok()?; for (i, b) in b.iter_mut().enumerate() { *b ^= k[i % 4]; } Some(b)
 }
 fn hexed(b: &[u8]) -> String { b.iter().map(|b| format!("{b:02x}")).collect() }
 fn same(a: &str, b: &str) -> bool { a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |x, (a, b)| x | (a ^ b)) == 0 }
@@ -68,8 +107,8 @@ fn line(r: &mut impl BufRead, left: &mut u64) -> Option<String> { let mut s = St
 fn serve(hub: &Hub, mut s: TcpStream, tx: &Sender<Msg>, wake: &(dyn Fn() + Send + Sync)) -> Option<()> {
     s.set_nodelay(true).ok()?; s.set_read_timeout(Some(Duration::from_secs(30))).ok()?; s.set_write_timeout(Some(Duration::from_secs(4))).ok()?; let mut r = BufReader::new(s.try_clone().ok()?);
     while !hub.stop.load(Relaxed) {
-        let mut left = LIMIT; let first = line(&mut r, &mut left)?; let mut w = first.split(' '); let (verb, target) = (w.next()?, w.next()?); let mut len = 0u64;
-        loop { let h = line(&mut r, &mut left)?; if h.is_empty() { break; } if let Some((k, v)) = h.split_once(':') && k.eq_ignore_ascii_case("content-length") { len = v.trim().parse().ok()?; } }
+        let mut left = LIMIT; let first = line(&mut r, &mut left)?; let mut w = first.split(' '); let (verb, target) = (w.next()?, w.next()?); let mut len = 0u64; let mut hi = String::new();
+        loop { let h = line(&mut r, &mut left)?; if h.is_empty() { break; } if let Some((k, v)) = h.split_once(':') && k.eq_ignore_ascii_case("content-length") { len = v.trim().parse().ok()?; } else if let Some((k, v)) = h.split_once(':') && k.eq_ignore_ascii_case("sec-websocket-key") { hi = v.trim().into(); } }
         let (path, query) = target.split_once('?').unwrap_or((target, "")); let key = query.split('&').find_map(|p| p.strip_prefix("k=")).unwrap_or("");
         if !same(key, &hub.token) { answer(&mut s, "403 Forbidden", "text/plain", "Escanea de nuevo el código QR de 404 Hz."); return None; }
         if len > LIMIT { answer(&mut s, "413 Content Too Large", "text/plain", ""); return None; } let mut body = vec![0; len as usize]; r.read_exact(&mut body).ok()?;
@@ -77,6 +116,14 @@ fn serve(hub: &Hub, mut s: TcpStream, tx: &Sender<Msg>, wake: &(dyn Fn() + Send 
             ("GET", "/letra") => { let f = FONTS[query.contains("b=1") as usize]; write!(s, "HTTP/1.1 200 OK\r\nContent-Type: font/ttf\r\nContent-Length: {}\r\nCache-Control: private, max-age=604800\r\n\r\n", f.len()).is_ok() && s.write_all(f).is_ok() }
             ("GET", "/") => answer(&mut s, "200 OK", "text/html", PAGE),
             ("POST", "/cmd") => match serde_json::from_slice::<Vec<Value>>(&body) { Ok(mut l) => { l.truncate(200); tx.send(Msg::Cmd(l)).ok()?; wake(); s.write_all(b"HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n\r\n").is_ok() } Err(_) => answer(&mut s, "400 Bad Request", "text/plain", "") },
+            // Canal directo para los movimientos: no esperan respuesta, así que no se suma la ida y vuelta de la red.
+            ("GET", "/ws") if !hi.is_empty() => {
+                write!(s, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", shake(&hi)).ok()?;
+                // El teléfono da señal cada segundo: si calla, se perdió el wifi y se suelta lo que tuviera cogido.
+                s.set_read_timeout(Some(Duration::from_millis(3500))).ok()?;
+                while !hub.stop.load(Relaxed) { let Some(mut l) = frame(&mut r).and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok()) else { break }; if l.is_empty() { continue; } l.truncate(200); tx.send(Msg::Cmd(l)).ok()?; wake(); }
+                let _ = tx.send(Msg::Loose); wake(); return None;
+            }
             ("GET", "/events") => {
                 s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").ok()?; let (etx, erx) = sync_channel(64);
                 { let last = hub.last.lock().unwrap(); for (t, d) in last.iter() { let _ = etx.try_send(event(t, d)); } hub.clients.lock().unwrap().push(etx); }
@@ -98,10 +145,11 @@ impl Phone {
             if h.stop.load(Relaxed) { break; } let Ok(s) = s else { std::thread::sleep(Duration::from_millis(50)); continue }; if h.conns.load(Relaxed) >= 48 { continue; }
             h.conns.fetch_add(1, Relaxed); let (h, tx, wake) = (h.clone(), tx.clone(), wake.clone()); std::thread::spawn(move || { serve(&h, s, &tx, &*wake); h.conns.fetch_sub(1, Relaxed); });
         });
-        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { waves: [usize::MAX; 2], late: std::sync::mpsc::channel(), net: None, yt: String::new(), wall: Default::default(), hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), book: Default::default(), shelf: Default::default(), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); if cfg!(windows) { let w = p.wall.clone(); std::thread::spawn(move || { let on = walled(); w.lock().unwrap().on = on; }); } Ok(p)
+        let h = hub.clone(); std::thread::spawn(move || call_out(&h, port));
+        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { ips: vec![], more: false, ip: None, waves: [usize::MAX; 2], late: std::sync::mpsc::channel(), net: None, yt: String::new(), wall: Default::default(), hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), book: Default::default(), shelf: Default::default(), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); if cfg!(windows) { let w = p.wall.clone(); std::thread::spawn(move || { let on = walled(); w.lock().unwrap().on = on; }); } Ok(p)
     }
     /// Dirección y código QR; se rehacen si cambia la red.
-    fn address(&mut self) { self.checked = Instant::now(); if cfg!(target_os = "linux") { self.wall.lock().unwrap().on = walled(); } let url = lan().first().map(|i| format!("http://{i}:{}/?k={}", self.port, self.hub.token)).unwrap_or_default(); if url != self.url { self.qr = qrcode::QrCode::new(&url).ok().filter(|_| !url.is_empty()).map(|q| (q.width(), q.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect())); self.url = url; } }
+    fn address(&mut self) { self.checked = Instant::now(); if cfg!(target_os = "linux") { self.wall.lock().unwrap().on = walled(); } self.ips = lan(); let ip = self.ip.filter(|i| self.ips.iter().any(|x| x.0 == *i)).or(self.ips.first().map(|x| x.0)); let url = ip.map(|i| format!("http://{i}:{}/?k={}", self.port, self.hub.token)).unwrap_or_default(); if url != self.url { self.qr = qrcode::QrCode::new(&url).ok().filter(|_| !url.is_empty()).map(|q| (q.width(), q.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect())); self.url = url; } }
     fn push(&self, t: &'static str, d: String) { let m = event(t, &d); if t != "msg" && t != "list" { self.hub.last.lock().unwrap().insert(t, d); } self.hub.clients.lock().unwrap().retain(|c| c.try_send(m.clone()).is_ok()); }
 }
 impl Drop for Phone { fn drop(&mut self) { self.hub.stop.store(true, Relaxed); self.hub.clients.lock().unwrap().clear(); let _ = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_millis(300)); } }
@@ -123,7 +171,7 @@ impl App {
         json!({ "note": note, "rows": rows, "net": net, "busy": self.x.yt.busy, "more": self.x.yt.more, "more_busy": self.x.yt.more_busy }).to_string()
     }
     /// Carpetas de arriba del todo: fijadas, propias y las del equipo.
-    fn phone_roots(&self) -> Vec<(String, PathBuf)> { let mut v: Vec<(String, PathBuf)> = vec![]; let named = |p: &PathBuf| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p.clone()); for (n, p) in self.store.pins.iter().chain(&self.store.roots).map(named).chain(self.roots.iter().cloned()) { if p.parent().is_some() && !v.iter().any(|x| x.1 == p) { v.push((n, p)); } } v }
+    fn phone_roots(&self) -> Vec<(String, PathBuf)> { let mut v: Vec<(String, PathBuf)> = vec![]; let named = |p: &PathBuf| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p.clone()); for (n, p) in self.store.pins.iter().chain(&self.store.roots).filter(|p| !self.x.away.contains(*p)).map(named).chain(self.roots.iter().cloned()) { if p.parent().is_some() && !v.iter().any(|x| x.1 == p) { v.push((n, p)); } } v }
     /// Una página de canciones para el teléfono: `*` es toda la música, vacío las carpetas de arriba y lo demás una carpeta. Se prepara en otro hilo.
     fn phone_list(&self, p: &mut Phone, m: &Value, ctx: &egui::Context) {
         let at = m["id"].as_str().unwrap_or("").to_string(); let q = m["q"].as_str().unwrap_or("").chars().take(200).collect::<String>(); let from = m["from"].as_u64().unwrap_or(0) as usize; let many = m["many"].as_u64().unwrap_or(80).clamp(1, 400) as usize; let k = m["k"].clone(); let roots = self.phone_roots();
@@ -144,10 +192,10 @@ impl App {
     /// ¿Hay internet en la computadora? Solo hace falta para YouTube.
     fn phone_net(&self, p: &Phone, ctx: &egui::Context) { let (tx, c) = (p.late.0.clone(), ctx.clone()); std::thread::spawn(move || { let _ = tx.send(("net", json!(crate::youtube::online()))); c.request_repaint(); }); }
     pub fn phone_tick(&mut self, ctx: &egui::Context) {
-        let Some(mut p) = self.x.phone.take() else { return }; let ids = |m: &Value| m["id"].as_str().unwrap_or("").to_string();
+        let mut fresh = false; let Some(mut p) = self.x.phone.take() else { return }; let ids = |m: &Value| m["id"].as_str().unwrap_or("").to_string();
         while let Ok(m) = p.rx.try_recv() { match m {
-            Msg::Hello => { p.n += 1; self.status = "Teléfono conectado".into(); } Msg::Gone => { p.n = p.n.saturating_sub(1); self.phone_free(&mut p); self.status = "Teléfono desconectado".into(); } // corte de wifi: suelta todo
-            Msg::Cmd(l) => for m in l { let d = match m["n"].as_str() { Some("A") => Some(0), Some("B") => Some(1), _ => None }; let v = m["v"].as_f64().filter(|v| v.is_finite()); match (m["t"].as_str().unwrap_or(""), d, v) {
+            Msg::Hello => { p.n += 1; self.status = "Teléfono conectado".into(); } Msg::Loose => self.phone_free(&mut p), Msg::Gone => { p.n = p.n.saturating_sub(1); self.phone_free(&mut p); self.status = "Teléfono desconectado".into(); } // corte de wifi: suelta todo
+            Msg::Cmd(l) => for m in l { if !matches!(m["t"].as_str(), Some("jog" | "set")) { fresh = true; } let d = match m["n"].as_str() { Some("A") => Some(0), Some("B") => Some(1), _ => None }; let v = m["v"].as_f64().filter(|v| v.is_finite()); match (m["t"].as_str().unwrap_or(""), d, v) {
                 ("set", _, Some(v)) => self.set_ctl(&ids(&m), v as f32), ("down", ..) => { let id = ids(&m); self.press(&id, true); p.held.insert(id); } ("up", ..) => { let id = ids(&m); if p.held.remove(&id) { self.press(&id, false); } }
                 ("touch", Some(d), Some(v)) => { p.touched[d] = v != 0.0; self.jog_touch(d, v != 0.0); } ("jog", Some(d), Some(v)) => self.jog_turn(d, v.clamp(-2.0, 2.0), false),
                 ("list", ..) => self.phone_list(&mut p, &m, ctx), ("net", ..) => { p.net = None; self.phone_net(&p, ctx); }
@@ -161,7 +209,7 @@ impl App {
         while let Ok((t, v)) = p.late.1.try_recv() { if t == "net" { p.net = v.as_bool(); } else { p.push(t, v.to_string()); } }
         if p.n > 0 {
             for d in 0..2 { let k = &self.decks[d]; let w = k.wave.as_ref().filter(|_| k.track.is_some()); let id = w.map_or(0, |_| k.seen); if p.waves[d] != id { p.waves[d] = id; p.push(["waveA", "waveB"][d], wave_event(w.map(|w| &**w), self.sr)); } }
-            if p.sent.elapsed() >= Duration::from_millis(95) { p.sent = Instant::now(); p.push("state", self.phone_state().to_string()); let y = self.phone_youtube(p.net); if y != p.yt { p.push("yt", y.clone()); p.yt = y; } }
+            /* Un botón se refleja enseguida; lo demás, diez veces por segundo. */ if fresh || p.sent.elapsed() >= Duration::from_millis(95) { p.sent = Instant::now(); p.push("state", self.phone_state().to_string()); let y = self.phone_youtube(p.net); if y != p.yt { p.push("yt", y.clone()); p.yt = y; } }
             // Solo un aviso de que hay cambios; las canciones se piden por páginas.
             let sig = self.phone_sig(); if p.lib.0 != Some(sig) && p.lib.1.elapsed() > Duration::from_secs(2) { p.lib = (Some(sig), Instant::now()); p.push("lib", json!(sig.2).to_string()); }
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -175,27 +223,47 @@ impl App {
             for k in ["play", "cue", "sync", "pfl", "fx", "loop1", "loop4", "loop8", "hc1", "hc2", "hc3", "hc4", "hc5", "hc6", "hc7", "hc8"] { let id = format!("{n}.{k}"); if self.lit(&id) { on.push(id); } }
             for k in ["high", "mid", "low", "filter", "vol"] { let id = format!("{n}.{k}"); v.insert(id.clone(), json!(self.ctl(&id))); } v.insert(format!("{n}.pitch"), json!(self.pitch_now(d)));
             let t = self.decks[d].track.as_ref(); decks.insert(n.to_string(), json!({ "title": t.map_or("", |t| &t.title), "artist": t.map_or("", |t| &t.artist), "bpm": t.map_or(0.0, |t| t.bpm * self.sh.deck[d].rate.get()), "pos": if t.is_some() { self.pos(d) / self.sr } else { 0.0 }, "dur": if t.is_some() { self.decks[d].n / self.sr } else { 0.0 },
-                "rate": self.sh.deck[d].v.get(), "first": t.map_or(0.0, |t| t.first), "beat": t.map_or(0.0, |t| if t.bpm > 0.0 { 60.0 / t.bpm } else { 0.0 }), "key": t.map_or("", |t| &t.key), "level": (self.sh.deck[d].level.get().clamp(0.0, 1.0) * 50.0).round() / 50.0, "tones": self.tones(d).map(hex), "cues": t.map_or(vec![], |t| t.cues.iter().enumerate().filter_map(|(i, c)| c.map(|c| json!([c, hex(CUES[i])]))).collect()), "wait": self.phone_wait(d) }));
+                "rate": self.sh.deck[d].v.get(), "first": t.map_or(0.0, |t| t.first), "beat": t.map_or(0.0, |t| if t.bpm > 0.0 { 60.0 / t.bpm } else { 0.0 }), "key": t.map_or("", |t| &t.key), "level": (self.sh.deck[d].level.get().clamp(0.0, 1.0) * 50.0).round() / 50.0, "tones": self.tones(d).map(hex), "cue": t.map(|_| self.decks[d].cue / self.sr), "cues": t.map_or(vec![], |t| t.cues.iter().enumerate().filter_map(|(i, c)| c.map(|c| json!([c, hex(CUES[i])]))).collect()), "wait": self.phone_wait(d) }));
         } for k in ["xfader", "sampvol"] { v.insert(k.into(), json!(self.ctl(k))); }
         json!({ "d": decks, "ui": skin, "wide": WIDE, "style": self.store.wave % 3, "bank": self.bank_name(), "col": { "A": hex(pal().col[0]), "B": hex(pal().col[1]) }, "pads": (0..8).map(|i| self.pad_name(i)).collect::<Vec<_>>(), "v": v, "on": on })
     }
     pub fn phone_tab(&mut self, ui: &mut Ui) {
-        
-        let Some(p) = &self.x.phone else { if ui.add_sized([210.0, 34.0], egui::Button::new(egui::RichText::new("Activar en el teléfono").strong())).clicked() { let c = ui.ctx().clone(); self.phone_on(&c); } ui.add_space(6.0); ui.weak("Nadie puede conectarse mientras esté desactivado."); return };
-        let (url, n) = (p.url.clone(), p.n); let (mut off, mut renew) = (false, false); ui.horizontal_top(|ui| {
-            if let Some((w, m)) = &p.qr { let (q, _) = ui.allocate_exact_size(vec2(250.0, 250.0), Sense::hover()); ui.painter().rect_filled(q, 6.0, Color32::WHITE); let k = (250.0 / (*w as f32 + 8.0)).floor(); let o = q.center() - egui::Vec2::splat(k * *w as f32 / 2.0); for (i, _) in m.iter().enumerate().filter(|x| *x.1) { ui.painter().rect_filled(r(o.x + (i % w) as f32 * k, o.y + (i / w) as f32 * k, k, k), 0.0, Color32::BLACK); } }
-            ui.add_space(10.0); ui.vertical(|ui| {
-                let mut w = p.wall.lock().unwrap(); if w.on && n == 0 {
-                    ui.colored_label(pal().hot, if cfg!(windows) { "Windows puede bloquear la entrada del teléfono." } else { "El cortafuegos de este equipo no deja entrar al teléfono." }); ui.add_space(4.0);
-                    if ui.add_enabled(!w.busy, egui::Button::new(egui::RichText::new(if w.busy { "Esperando tu permiso…" } else { "Permitir teléfono" }).strong()).min_size(vec2(210.0, 34.0))).clicked() {
-                        w.busy = true; w.why.clear(); let (a, c) = (p.wall.clone(), ui.ctx().clone()); std::thread::spawn(move || { let r = unwall(); let on = walled(); let mut w = a.lock().unwrap(); w.busy = false; match r { Ok(()) => w.on = on, Err(e) => w.why = e } drop(w); c.request_repaint(); });
+        let step = |ui: &mut Ui, n: &str, t: &str| { ui.horizontal_top(|ui| { let (q, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover()); ui.painter().circle_filled(q.center(), 12.0, mix(pal().panel, pal().col[0], 0.25)); ui.painter().text(q.center(), Align2::CENTER_CENTER, n, egui::FontId::proportional(13.0), pal().col[0]); ui.add_space(4.0); ui.vertical(|ui| { ui.add_space(3.0); ui.label(t); }); }); ui.add_space(6.0); };
+        let Some(p) = &mut self.x.phone else {
+            if ui.add_sized([210.0, 34.0], egui::Button::new(egui::RichText::new("Activar en el teléfono").strong())).clicked() { let c = ui.ctx().clone(); self.phone_on(&c); } ui.add_space(6.0); ui.weak("Nadie puede conectarse mientras esté desactivado."); ui.add_space(18.0);
+            step(ui, "1", "Actívalo aquí y aparecerá un código."); step(ui, "2", "Usa el mismo wifi en los dos, o conecta este equipo a la zona wifi del teléfono."); step(ui, "3", "Escanea el código desde la app 404 Hz. Solo hace falta la primera vez."); return
+        };
+        let (url, n) = (p.url.clone(), p.n); if n == 0 { p.more = false; } let shown = n == 0 || p.more; let (mut off, mut renew, mut chosen, mut said) = (false, false, None, None); let blocked = p.wall.lock().unwrap().on && n == 0;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(250.0); let (q, _) = ui.allocate_exact_size(vec2(250.0, 250.0), Sense::hover());
+                if shown && let Some((w, m)) = &p.qr { ui.painter().rect_filled(q, 10.0, Color32::WHITE); let k = (250.0 / (*w as f32 + 8.0)).floor(); let o = q.center() - egui::Vec2::splat(k * *w as f32 / 2.0); for (i, _) in m.iter().enumerate().filter(|x| *x.1) { ui.painter().rect_filled(r(o.x + (i % w) as f32 * k, o.y + (i / w) as f32 * k, k, k), 0.0, Color32::BLACK); } }
+                else {
+                    let k = if n > 0 { pal().col[1] } else { pal().dim }; ui.painter().rect_filled(q, 10.0, pal().well); let b = Rect::from_center_size(q.center() - vec2(0.0, 22.0), vec2(54.0, 92.0)); ui.painter().rect_stroke(b, 9.0, Stroke::new(3.0, k), egui::StrokeKind::Inside);
+                    if n > 0 { let c = b.center(); ui.painter().add(egui::Shape::line(vec![c + vec2(-11.0, 0.0), c + vec2(-3.0, 9.0), c + vec2(12.0, -9.0)], Stroke::new(4.0, k))); } ui.painter().text(q.center_bottom() - vec2(0.0, 44.0), Align2::CENTER_CENTER, if n > 0 { "Conectado" } else { "Sin red" }, egui::FontId::proportional(15.0), k);
+                }
+                ui.add_space(8.0); if !shown { if ui.add_sized([250.0, 30.0], egui::Button::new("Añadir otro teléfono")).clicked() { p.more = true; } }
+                else if !url.is_empty() && ui.add_sized([250.0, 30.0], egui::Button::new("Copiar enlace")).on_hover_text("Para abrirlo sin cámara").clicked() { ui.ctx().copy_text(url.clone()); said = Some("Enlace copiado"); }
+            });
+            ui.add_space(14.0); ui.vertical(|ui| {
+                let (k, head, body) = if n > 0 { (pal().col[1], if n == 1 { "Teléfono conectado".to_string() } else { format!("{n} teléfonos conectados") }, "Ya puedes mezclar desde el teléfono.") } else if url.is_empty() { (pal().hot, "Sin red".into(), "Conecta este equipo a un wifi, o a la zona wifi del teléfono, y el código aparecerá solo.") } else if blocked { (pal().hot, "Falta un permiso".into(), "El cortafuegos de este equipo no deja entrar al teléfono.") } else { (pal().hot, "Esperando al teléfono…".into(), "Si ya lo usaste antes, abre la app: entra sola.") };
+                egui::Frame::new().fill(pal().well).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| { ui.set_width(ui.available_width()); ui.horizontal(|ui| { let (q, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover()); ui.painter().circle_filled(q.center(), 5.0, k); ui.label(egui::RichText::new(head).strong().size(15.0)); }); ui.weak(body);
+                    if blocked { let mut w = p.wall.lock().unwrap(); ui.add_space(6.0);
+                        if ui.add_enabled(!w.busy, egui::Button::new(egui::RichText::new(if w.busy { "Esperando tu permiso…" } else { "Permitir teléfono" }).strong()).min_size(vec2(210.0, 34.0))).clicked() {
+                            w.busy = true; w.why.clear(); let (a, c) = (p.wall.clone(), ui.ctx().clone()); std::thread::spawn(move || { let r = unwall(); let on = walled(); let mut w = a.lock().unwrap(); w.busy = false; match r { Ok(()) => w.on = on, Err(e) => w.why = e } drop(w); c.request_repaint(); });
+                        }
+                        if w.why.is_empty() { ui.weak("Se hace una sola vez y vale para cualquier wifi. Internet sigue sin poder entrar."); } else { ui.colored_label(pal().hot, &w.why); }
                     }
-                    if w.why.is_empty() { ui.weak("Se hace una sola vez y vale para cualquier wifi. Internet sigue sin poder entrar."); } else { ui.colored_label(pal().hot, &w.why); } ui.add_space(10.0);
-                } let blocked = w.on; drop(w);
-                if url.is_empty() { ui.colored_label(pal().hot, "Este equipo no está conectado a ninguna red. Conéctalo y el código aparecerá aquí."); } else { ui.label("1. Conecta el teléfono al mismo wifi que este equipo."); ui.label("2. Abre la cámara y apunta al código."); ui.add_space(8.0); if ui.button("Copiar enlace").clicked() { ui.ctx().copy_text(url.clone()); self.status = "Enlace copiado".into(); } }
-                ui.add_space(8.0); ui.colored_label(if n > 0 { pal().col[1] } else { pal().hot }, match n { 0 => "Esperando al teléfono…".into(), 1 => "1 teléfono conectado".into(), n => format!("{n} teléfonos conectados") }); ui.add_space(8.0); ui.horizontal(|ui| { off = ui.button("Desactivar").clicked(); renew = ui.button("Cambiar código").on_hover_text("Los teléfonos que ya entraron tendrán que escanear el nuevo").clicked(); }); ui.add_space(8.0);
-                ui.weak("Tu teléfono queda recordado y vuelve a entrar solo. Quien tenga el código puede manejar tu música: cámbialo para echar a los demás."); if !url.is_empty() && n == 0 && !blocked { ui.weak(format!("Si el teléfono no abre la página, permite el puerto {} en el cortafuegos.", self.x.phone.as_ref().map_or(0, |p| p.port))); }
-            }); }); if off { self.phone_off(); } if renew { let c = ui.ctx().clone(); self.phone_renew(&c); }
+                }); ui.add_space(12.0);
+                if shown && !url.is_empty() {
+                    step(ui, "1", "Usa el mismo wifi en los dos, o conecta este equipo a la zona wifi del teléfono."); step(ui, "2", "Escanea el código desde la app 404 Hz. Solo hace falta la primera vez.");
+                    if p.ips.len() > 1 { ui.add_space(2.0); ui.weak("¿Por dónde llega el teléfono?"); ui.horizontal_wrapped(|ui| for (i, name) in &p.ips { let twin = p.ips.iter().filter(|x| x.1 == *name).count() > 1; if ui.selectable_label(url.contains(&format!("//{i}:")), if twin { format!("{name} {i}") } else { name.to_string() }).on_hover_text(i.to_string()).clicked() { chosen = Some(*i); } }); ui.add_space(8.0); }
+                }
+                ui.horizontal(|ui| { off = ui.button("Desactivar").clicked(); renew = ui.button("Cambiar código").on_hover_text("Los teléfonos que ya entraron tendrán que escanear el nuevo").clicked(); }); ui.add_space(8.0);
+                ui.weak("Quien tenga el código puede manejar tu música. Cámbialo para echar a los demás.");
+            });
+        });
+        if let Some(i) = chosen { p.ip = Some(i); p.address(); } if let Some(t) = said { self.status = t.into(); } if off { self.phone_off(); } if renew { let c = ui.ctx().clone(); self.phone_renew(&c); }
     }
 }
 
@@ -207,6 +275,13 @@ mod wall_tests {
         let d = std::env::temp_dir().join(format!("404hz-dir-{}", std::process::id())); for x in ["musica/rock", "musica/.oculta", "fuera"] { std::fs::create_dir_all(d.join(x)).unwrap(); } let l = [d.join("musica")];
         assert!(inside(&d.join("musica"), &l).is_some() && inside(&d.join("musica/rock"), &l).is_some()); for x in ["fuera", "musica/../fuera", "musica/.oculta", "", "no-existe"] { assert!(inside(&d.join(x), &l).is_none(), "{x}"); }
         #[cfg(unix)] { std::os::unix::fs::symlink(d.join("fuera"), d.join("musica/atajo")).unwrap(); assert!(inside(&d.join("musica/atajo"), &l).is_none()); } std::fs::remove_dir_all(d).unwrap(); assert_eq!([b64(b"404"), b64(b"40"), b64(b"4")], ["NDA0", "NDA=", "NA=="]);
+    }
+    #[test]
+    fn se_anuncia_y_abre_el_canal() {
+        assert_eq!(hexed(&hmac(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"); assert_eq!(shake("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        let ip = Ipv4Addr::new(192, 168, 43, 7); let b = beacon("clave", ip, 8787); assert!(b.starts_with("404HZ1 192.168.43.7 8787 ") && b.len() == 25 + 64 && b != beacon("otra", ip, 8787), "{b}");
+        let mut m = vec![0x81, 0x82, 1, 2, 3, 4]; m.extend([b'[' ^ 1, b']' ^ 2]); assert_eq!(frame(&mut &m[..]).unwrap(), b"[]"); assert!(frame(&mut &[0x88u8, 0x80, 0, 0, 0, 0][..]).is_none() && frame(&mut &[0x81u8, 0xfe, 0xff, 0xff, 0, 0, 0, 0][..]).is_none());
+        let a = |a, b, c| Ipv4Addr::new(a, b, c, 5); assert!(rank(true, a(192, 168, 43)) < rank(true, a(192, 168, 1)) && rank(true, a(10, 9, 8)) < rank(false, a(192, 168, 1)) && rank(false, a(192, 168, 1)) < rank(true, a(172, 17, 0)));
     }
     #[test]
     fn reconoce_el_permiso() {
