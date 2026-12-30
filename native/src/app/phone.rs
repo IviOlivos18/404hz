@@ -54,7 +54,7 @@ struct Hub { token: String, stop: AtomicBool, conns: AtomicUsize, last: Mutex<Ha
 pub struct Phone { /// Onda enviada de cada plato, y respuestas que se preparan aparte para no frenar la ventana.
     ips: Vec<(Ipv4Addr, &'static str)>, /// Enseñar el código aunque ya haya un teléfono.
     more: bool, /// La que eligió el usuario si el equipo está en varias redes.
-    ip: Option<Ipv4Addr>, waves: [usize; 2], late: (Sender<(&'static str, Value)>, Receiver<(&'static str, Value)>), net: Option<bool>, yt: String, /// Cola de Automix ya enviada.
+    ip: Option<Ipv4Addr>, waves: [usize; 3], late: (Sender<(&'static str, Value)>, Receiver<(&'static str, Value)>), net: Option<bool>, yt: String, /// Cola de Automix ya enviada.
     queue: (Option<Vec<PathBuf>>, u64, Instant), wall: Arc<Mutex<Wall>>, hub: Arc<Hub>, port: u16, rx: Receiver<Msg>, pub url: String, qr: Option<(usize, Vec<bool>)>, checked: Instant, sent: Instant, lib: (Option<(u64, usize, usize)>, Instant), book: (Option<(u64, usize, usize)>, Arc<Vec<Track>>), shelf: Arc<Mutex<(PathBuf, Vec<PathBuf>, Arc<Vec<Track>>)>>, held: HashSet<String>, touched: [bool; 2], pub n: usize }
 
 /// ¿Es wifi? El teléfono siempre entra por ahí, también cuando es él quien da la zona wifi.
@@ -147,7 +147,7 @@ impl Phone {
             h.conns.fetch_add(1, Relaxed); let (h, tx, wake) = (h.clone(), tx.clone(), wake.clone()); std::thread::spawn(move || { serve(&h, s, &tx, &*wake); h.conns.fetch_sub(1, Relaxed); });
         });
         let h = hub.clone(); std::thread::spawn(move || call_out(&h, port));
-        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { ips: vec![], more: false, ip: None, waves: [usize::MAX; 2], late: std::sync::mpsc::channel(), net: None, yt: String::new(), queue: (None, 0, old), wall: Default::default(), hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), book: Default::default(), shelf: Default::default(), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); if cfg!(windows) { let w = p.wall.clone(); std::thread::spawn(move || { let on = walled(); w.lock().unwrap().on = on; }); } Ok(p)
+        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { ips: vec![], more: false, ip: None, waves: [usize::MAX; 3], late: std::sync::mpsc::channel(), net: None, yt: String::new(), queue: (None, 0, old), wall: Default::default(), hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), book: Default::default(), shelf: Default::default(), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); if cfg!(windows) { let w = p.wall.clone(); std::thread::spawn(move || { let on = walled(); w.lock().unwrap().on = on; }); } Ok(p)
     }
     /// Dirección y código QR; se rehacen si cambia la red.
     fn address(&mut self) { self.checked = Instant::now(); if cfg!(target_os = "linux") { self.wall.lock().unwrap().on = walled(); } self.ips = lan(); let ip = self.ip.filter(|i| self.ips.iter().any(|x| x.0 == *i)).or(self.ips.first().map(|x| x.0)); let url = ip.map(|i| format!("http://{i}:{}/?k={}", self.port, self.hub.token)).unwrap_or_default(); if url != self.url { self.qr = qrcode::QrCode::new(&url).ok().filter(|_| !url.is_empty()).map(|q| (q.width(), q.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect())); self.url = url; } }
@@ -205,6 +205,7 @@ impl App {
                 ("load", Some(d), _) => if let Some(t) = self.phone_song(&ids(&m)) { if self.playing(d) { p.push("msg", json!(format!("El plato {} está sonando: páusalo antes de cargar", ["A", "B"][d])).to_string()); } else { self.load(d, t); } },
                 ("yt", ..) => if let Some(q) = m["q"].as_str().filter(|q| q.len() <= 500) { self.phone_net(&p, ctx); self.x.yt.query = q.to_string(); self.youtube_search(ctx); }
                 // Automix: la cola es la misma que se ve en la computadora. Lo que diga la app se enseña también en el teléfono.
+                ("two", _, Some(v)) => self.two_decks(v != 0.0),
                 (k @ ("auto" | "mixnow" | "qadd" | "qyt" | "qtop" | "qup" | "qdel" | "qsort" | "qshuffle" | "qclear"), ..) => {
                     let id = ids(&m); let path = PathBuf::from(&id); let i = self.store.queue.iter().position(|q| *q == path); let mut say = true;
                     match (k, i) {
@@ -221,7 +222,9 @@ impl App {
         if p.checked.elapsed() > Duration::from_secs(3) { p.address(); }
         while let Ok((t, v)) = p.late.1.try_recv() { if t == "net" { p.net = v.as_bool(); } else if t == "qall" { if let Ok(l) = serde_json::from_value::<Vec<Track>>(v) && !l.is_empty() { self.enqueue(l); p.push("msg", json!(self.status).to_string()); } } else { p.push(t, v.to_string()); } }
         if p.n > 0 {
-            for d in 0..2 { let k = &self.decks[d]; let w = k.wave.as_ref().filter(|_| k.track.is_some()); let id = w.map_or(0, |_| k.seen); if p.waves[d] != id { p.waves[d] = id; p.push(["waveA", "waveB"][d], wave_event(w.map(|w| &**w), self.sr)); } }
+            for d in 0..2 { let k = &self.decks[d]; let w = k.wave.as_ref().filter(|_| k.track.is_some()); let id = w.map_or(0, |_| k.seen); if p.waves[d] != id { p.waves[d] = id; p.push(["waveA", "waveB"][d], wave_event(w.map(|w| &**w), self.sr)); fresh = true; } }
+            // La que entra en el mismo plato: su onda viaja una vez, antes de hacer falta.
+            let w = self.x.solo.one.as_ref().filter(|o| o.plan.is_some()).and_then(|o| Some((o.k.wave.as_ref()?, o.k.seen))); let id = w.map_or(0, |w| w.1); if p.waves[2] != id { p.waves[2] = id; p.push("waveN", wave_event(w.map(|w| &**w.0), self.sr)); }
             /* Un botón se refleja enseguida; lo demás, diez veces por segundo. */ if fresh || p.sent.elapsed() >= Duration::from_millis(95) { p.sent = Instant::now(); p.push("state", self.phone_state().to_string()); let y = self.phone_youtube(p.net); if y != p.yt { p.push("yt", y.clone()); p.yt = y; } }
             // La cola solo viaja cuando cambia, y de una larga basta el principio.
             if p.queue.0.as_ref() != Some(&self.store.queue) || p.queue.1 != self.x.heard && p.queue.2.elapsed() > Duration::from_secs(2) {
@@ -241,9 +244,9 @@ impl App {
             for k in ["play", "cue", "sync", "pfl", "fx", "loop1", "loop4", "loop8", "hc1", "hc2", "hc3", "hc4", "hc5", "hc6", "hc7", "hc8"] { let id = format!("{n}.{k}"); if self.lit(&id) { on.push(id); } }
             for k in ["high", "mid", "low", "filter", "vol"] { let id = format!("{n}.{k}"); v.insert(id.clone(), json!(self.ctl(&id))); } v.insert(format!("{n}.pitch"), json!(self.pitch_now(d)));
             let t = self.decks[d].track.as_ref(); decks.insert(n.to_string(), json!({ "title": t.map_or("", |t| &t.title), "artist": t.map_or("", |t| &t.artist), "bpm": t.map_or(0.0, |t| t.bpm * self.sh.deck[d].rate.get()), "pos": if t.is_some() { self.pos(d) / self.sr } else { 0.0 }, "dur": if t.is_some() { self.decks[d].n / self.sr } else { 0.0 },
-                "rate": self.sh.deck[d].v.get(), "first": t.map_or(0.0, |t| t.first), "beat": t.map_or(0.0, |t| if t.bpm > 0.0 { 60.0 / t.bpm } else { 0.0 }), "key": t.map_or("", |t| &t.key), "level": (self.sh.deck[d].level.get().clamp(0.0, 1.0) * 50.0).round() / 50.0, "tones": self.tones(d).map(hex), "cue": t.map(|_| self.decks[d].cue / self.sr), "cues": t.map_or(vec![], |t| t.cues.iter().enumerate().filter_map(|(i, c)| c.map(|c| json!([c, hex(CUES[i])]))).collect()), "wait": self.phone_wait(d) }));
+                "rate": self.sh.deck[d].v.get(), "first": t.map_or(0.0, |t| t.first), "beat": t.map_or(0.0, |t| if t.bpm > 0.0 { 60.0 / t.bpm } else { 0.0 }), "key": t.map_or("", |t| &t.key), "level": (self.sh.deck[d].level.get().clamp(0.0, 1.0) * 50.0).round() / 50.0, "tones": self.tones(d).map(hex), "cue": t.map(|_| self.decks[d].cue / self.sr), "cues": t.map_or(vec![], |t| t.cues.iter().enumerate().filter_map(|(i, c)| c.map(|c| json!([c, hex(CUES[i])]))).collect()), "wait": self.phone_wait(d), "loop": ({ let live = self.sh.deck[d].loop_s.get() >= 0.0; [json!(if live { self.decks[d].lp.unwrap_or(self.x.loop_size[d]) } else { self.x.loop_size[d] }), json!(live)] }) }));
         } for k in ["xfader", "sampvol"] { v.insert(k.into(), json!(self.ctl(k))); }
-        json!({ "d": decks, "ui": skin, "wide": WIDE, "style": self.store.wave % 3, "bank": self.bank_name(), "auto": self.x.auto.on, "mixing": self.mixing(), "col": { "A": hex(pal().col[0]), "B": hex(pal().col[1]) }, "pads": (0..8).map(|i| self.pad_name(i)).collect::<Vec<_>>(), "v": v, "on": on })
+        json!({ "d": decks, "ui": skin, "wide": WIDE, "style": self.store.wave % 3, "bank": self.bank_name(), "auto": self.x.auto.on, "mixing": self.mixing(), "two": self.store.two_decks, "next": self.x.solo.one.as_ref().and_then(|o| Some((o, o.plan?))).map(|(o, b)| json!({ "n": (["A", "B"][o.d]), "at": b.at / self.sr, "len": b.len / self.sr, "start": b.start / self.sr, "k": b.k, "title": o.k.track.as_ref().map(|t| &t.title) })), "col": { "A": hex(pal().col[0]), "B": hex(pal().col[1]) }, "pads": (0..8).map(|i| self.pad_name(i)).collect::<Vec<_>>(), "v": v, "on": on })
     }
     pub fn phone_tab(&mut self, ui: &mut Ui) {
         let step = |ui: &mut Ui, n: &str, t: &str| { ui.horizontal_top(|ui| { let (q, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover()); ui.painter().circle_filled(q.center(), 12.0, mix(pal().panel, pal().col[0], 0.25)); ui.painter().text(q.center(), Align2::CENTER_CENTER, n, egui::FontId::proportional(13.0), pal().col[0]); ui.add_space(4.0); ui.vertical(|ui| { ui.add_space(3.0); ui.label(t); }); }); ui.add_space(6.0); };

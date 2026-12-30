@@ -39,6 +39,8 @@ pub fn panel(ui: &Ui, q: Rect, edge: Option<Color32>) { let p = ui.painter(); p.
 pub fn text(ui: &Ui, at: Pos2, a: Align2, s: &str, f: FontId, c: Color32, max: f32) -> Rect {
     let mut job = egui::text::LayoutJob::simple_singleline(s.into(), f, c); job.wrap = egui::text::TextWrapping::truncate_at_width(max.max(8.0)); let g = ui.painter().layout_job(job); let q = a.anchor_size(at, g.size()); ui.painter().galley(q.min, g, c); q
 }
+/// Línea por en medio de las letras: la canción ya se puso.
+pub fn strike(ui: &Ui, q: Rect, c: Color32) { if q.width() > 0.0 { ui.painter().hline(q.left() - 1.0..=q.right() + 1.0, middle(ui, q.center().y + 0.5), Stroke::new(1.4, c)); } }
 /// Triángulo dibujado: la fuente no trae estas flechas. 0 = derecha, 1 = abajo, 2 = arriba.
 pub fn tri(ui: &Ui, c: Pos2, s: f32, dir: u8, col: Color32) { let v = match dir { 0 => [vec2(-0.7, -1.0), vec2(0.9, 0.0), vec2(-0.7, 1.0)], 1 => [vec2(-1.0, -0.7), vec2(1.0, -0.7), vec2(0.0, 0.9)], _ => [vec2(-1.0, 0.7), vec2(0.0, -0.9), vec2(1.0, 0.7)] }; ui.painter().add(Shape::convex_polygon(v.iter().map(|d| c + *d * s).collect(), col, Stroke::NONE)); }
 /// Aspecto de un botón: relleno, borde, letra.
@@ -77,7 +79,6 @@ pub fn meter(ui: &Ui, q: Rect, level: f64) {
 pub const WIDE: i64 = 3;
 /// Centro de un píxel de la pantalla. Las líneas de ancho impar puestas ahí quedan centradas de verdad.
 pub fn middle(ui: &Ui, v: f32) -> f32 { let k = ui.pixels_per_point(); ((v * k).floor() + 0.5) / k }
-pub fn bar(m: &mut Mesh, x: f32, y: f32, h: f32, c: Color32) { m.add_colored_rect(Rect::from_min_max(pos2(x, y - h), pos2(x + 1.0, y + h)), c); }
 /// Disco: arco de avance, aguja que gira a 33⅓ rpm y pulso del compás en el centro.
 pub fn jog(ui: &Ui, c: Pos2, rad: f32, loaded: bool, part: f32, secs: f64, beat: Option<usize>, held: bool, col: Color32) {
     let p = ui.painter(); p.circle_filled(c, rad * 0.98, mix(pal().panel, Color32::WHITE, 0.05)); p.circle(c, rad * 0.86, mix(pal().well, pal().panel, 0.35), Stroke::new(1.0, mix(pal().panel, Color32::WHITE, 0.16))); let off = mix(pal().panel, Color32::WHITE, 0.25); let main = if loaded { col } else { off };

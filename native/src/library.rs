@@ -19,13 +19,14 @@ pub struct Store { pub tracks: HashMap<PathBuf, Track>, pub lists: Vec<String>, 
     pub sounds: HashMap<usize, PathBuf>, /// Secciones del sampler que creó el usuario, y su nombre.
     pub banks: std::collections::BTreeMap<usize, String>, /// Efectos puestos en el vídeo y su fuerza.
     pub vfx: [(Option<String>, f32); 3], /// Dibujo que acompaña a la música, y si va también encima de los vídeos.
-    pub visual: String, pub over: bool, pub vtrans: u8, pub no_twin: bool, pub phone_key: String, pub phone_on: bool }
+    pub visual: String, pub over: bool, pub vtrans: u8, pub no_twin: bool, pub phone_key: String, pub phone_on: bool, /// Automix pasa de un plato al otro, en vez de encadenar en el mismo.
+    pub two_decks: bool }
 #[cfg(not(target_os = "android"))]
 static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(not(target_os = "android"))]
 use std::sync::atomic::Ordering::Relaxed;
 #[cfg(not(target_os = "android"))]
-impl Default for Store { fn default() -> Self { Self { tracks: HashMap::new(), lists: vec![], pins: vec![], tints: HashMap::new(), dj: String::new(), device: None, cue_mode: 0, staged: vec![], queue: vec![], events: vec![], clips: HashMap::new(), own_fx: vec![], sounds: HashMap::new(), banks: Default::default(), vfx: [const { (None, 0.6) }; 3], visual: crate::screen::SHOW[0].0.into(), over: false, vtrans: 0, no_twin: false, phone_key: String::new(), phone_on: false, midi: HashMap::new(), theme: 0, own: [None; 4], view: 0, off: crate::app::VIEWS.map(|v| v.1), smart: vec![], roots: vec![], start_reset: false, got: vec![], pack: 0, karaoke: vec![], wave: 1, wave_h: 0, keymap: 0, keys: Default::default(), yt_mp4: false, yt_free: false, no_hello: false, hits: [None; 3], no_marks: false, routes: vec![], asked: vec![] } } }
+impl Default for Store { fn default() -> Self { Self { tracks: HashMap::new(), lists: vec![], pins: vec![], tints: HashMap::new(), dj: String::new(), device: None, cue_mode: 0, staged: vec![], queue: vec![], events: vec![], clips: HashMap::new(), own_fx: vec![], sounds: HashMap::new(), banks: Default::default(), vfx: [const { (None, 0.6) }; 3], visual: crate::screen::SHOW[0].0.into(), over: false, vtrans: 0, no_twin: false, phone_key: String::new(), phone_on: false, two_decks: false, midi: HashMap::new(), theme: 0, own: [None; 4], view: 0, off: crate::app::VIEWS.map(|v| v.1), smart: vec![], roots: vec![], start_reset: false, got: vec![], pack: 0, karaoke: vec![], wave: 1, wave_h: 0, keymap: 0, keys: Default::default(), yt_mp4: false, yt_free: false, no_hello: false, hits: [None; 3], no_marks: false, routes: vec![], asked: vec![] } } }
 pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 #[cfg(not(target_os = "android"))]
 impl Store {

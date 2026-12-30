@@ -29,7 +29,7 @@ impl App {
 mod tests {
     /// Bombo cada 100 bloques, platillo a contratiempo y una nota sostenida que no cuenta.
     #[test] fn finds_kicks_and_hats() {
-        let hit = |i: usize, p: usize, off: usize| { let k = (i + 1000 - off) % p; (220.0 * (-(k as f32) / 14.0).exp()) as u8 }; let n = 1000; let w = super::Wave { lo: (0..n).map(|i| hit(i, 100, 20)).collect(), mi: vec![120; n], hi: (0..n).map(|i| hit(i, 50, 0)).collect() }; let h = super::find(&w);
+        let hit = |i: usize, p: usize, off: usize| { let k = (i + 1000 - off) % p; (220.0 * (-(k as f32) / 14.0).exp()) as u8 }; let n = 1000; let w = super::Wave { lo: (0..n).map(|i| hit(i, 100, 20)).collect(), mi: vec![120; n], hi: (0..n).map(|i| hit(i, 50, 0)).collect(), body: Default::default() }; let h = super::find(&w);
         assert_eq!(h[0], (0..10).map(|k| k * 100 + 20).collect::<Vec<u32>>()); assert_eq!(h[2].len(), 20); assert!(h[1].len() <= 1, "{:?}", h[1]);
     }
 }

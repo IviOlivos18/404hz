@@ -37,7 +37,7 @@ Los instaladores no llevan certificado de pago, así que Windows y macOS muestra
 
 ## Vídeo y efectos
 
-En **VÍDEO** ves el vídeo de cada canción, la transición entre los dos platos y la ventana de salida para el proyector. **Configuración → Efectos** sirve para crear efectos de imagen y de sonido uniendo otros, y en la **Tienda** hay más, gratis.
+En **VÍDEO** ves el vídeo de cada canción, la transición entre los dos platos y **Ventana aparte**, que abre solo el vídeo que se reproduce, para otra pantalla o el proyector. **Configuración → Efectos** sirve para crear efectos de imagen y de sonido uniendo otros, y en la **Tienda** hay más, gratis.
 
 También puedes traer un efecto de imagen en un archivo `.glsl`. Dentro va solo el cuerpo: `p` es el punto, `src(p)` el color, `amt` la fuerza, `beat` el pulso y `time` los segundos.
 
@@ -61,6 +61,12 @@ Ahí también puedes escribir comandos y darles una tecla. Se unen con `&`, se e
 Con la canción sonando, arrastra la onda o el disco: se adelanta o se atrasa unos milisegundos sin parar. Con Shift haces scratch. En pausa se mueve libre.
 
 Al reproducir, la canción suena tal cual, sin moverse. **Sync** iguala el tempo, y si lo pulsas con las dos sonando también cuadra el ritmo. Automix las cuadra solo.
+
+## Automix en un solo plato
+
+En **Automix**, **Un plato** mete la siguiente canción en el mismo plato y deja libre el otro. En la onda se ven las dos: arriba la que sale y abajo la que entra, golpe contra golpe. **Pasar** no espera al final. **Dos platos** lo hace con el crossfader, como antes.
+
+Las ondas marcan los compases, los cues y las partes de la canción (entrada, suave, fuerte y final). Las partes se calculan por volumen, así que son una guía.
 
 ## Compilar
 

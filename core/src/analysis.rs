@@ -5,7 +5,8 @@ use std::thread;
 pub const HOP: usize = 256;
 const BINS: usize = 48;
 
-pub struct Wave { pub lo: Vec<u8>, pub mi: Vec<u8>, pub hi: Vec<u8> }
+/// Pico de cada banda por bloque y, en `body`, su fuerza media: juntas enseñan el golpe y lo que lo sostiene.
+pub struct Wave { pub lo: Vec<u8>, pub mi: Vec<u8>, pub hi: Vec<u8>, pub body: [Vec<u8>; 3] }
 
 pub fn threads() -> usize { thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8) }
 
@@ -21,9 +22,9 @@ fn spread<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
 pub fn bands(l: &[f32], r: &[f32], sr: f64) -> (Wave, Vec<f32>) { let mut b = Bands::new(sr); b.push(l, r); (b.wave(0), b.env) }
 
 /// La onda y los golpes, medidos según va llegando el audio.
-pub struct Bands { a: f64, b: f64, z: [f64; 3], prev: [f64; 2], lo: Vec<f32>, mi: Vec<f32>, hi: Vec<f32>, pub env: Vec<f32>, rest: (Vec<f32>, Vec<f32>) }
+pub struct Bands { a: f64, b: f64, z: [f64; 3], prev: [f64; 2], lo: Vec<f32>, mi: Vec<f32>, hi: Vec<f32>, pub env: Vec<f32>, body: [Vec<f32>; 3], rest: (Vec<f32>, Vec<f32>) }
 impl Bands {
-    pub fn new(sr: f64) -> Self { Self { a: 1.0 - (-2.0 * PI * 180.0 / sr).exp(), b: 1.0 - (-2.0 * PI * 2500.0 / sr).exp(), z: [0.0; 3], prev: [0.0; 2], lo: vec![], mi: vec![], hi: vec![], env: vec![], rest: (vec![], vec![]) } }
+    pub fn new(sr: f64) -> Self { Self { a: 1.0 - (-2.0 * PI * 180.0 / sr).exp(), b: 1.0 - (-2.0 * PI * 2500.0 / sr).exp(), z: [0.0; 3], prev: [0.0; 2], lo: vec![], mi: vec![], hi: vec![], env: vec![], body: Default::default(), rest: (vec![], vec![]) } }
     pub fn push(&mut self, l: &[f32], r: &[f32]) {
         let k = if self.rest.0.is_empty() { 0 } else { (HOP - self.rest.0.len()).min(l.len()) };
         if k > 0 { self.rest.0.extend_from_slice(&l[..k]); self.rest.1.extend_from_slice(&r[..k]); if self.rest.0.len() < HOP { return; } let (a, b) = std::mem::take(&mut self.rest); self.hop(&a, &b); }
@@ -31,15 +32,15 @@ impl Bands {
         for (l, r) in a.zip(b) { self.hop(l, r); } self.rest.0.extend_from_slice(x); self.rest.1.extend_from_slice(y);
     }
     fn hop(&mut self, l: &[f32], r: &[f32]) {
-        let (a, b) = (self.a, self.b); let [mut l1, mut l2, mut m1] = self.z; let (mut pl, mut pm, mut ph, mut el, mut eh) = (0f64, 0f64, 0f64, 0f64, 0f64);
+        let (a, b) = (self.a, self.b); let [mut l1, mut l2, mut m1] = self.z; let (mut pl, mut pm, mut ph, mut el, mut em, mut eh) = (0f64, 0f64, 0f64, 0f64, 0f64, 0f64);
         for (x, y) in l.iter().zip(r) {
             let x = (*x as f64 + *y as f64) / 2.0;
             l1 += a * (x - l1); l2 += a * (l1 - l2); m1 += b * (x - m1);
             let (h, m) = (x - m1, m1 - l2);
             pl = pl.max(l2.abs()); pm = pm.max(m.abs()); ph = ph.max(h.abs());
-            el += l2 * l2; eh += h * h;
+            el += l2 * l2; em += m * m; eh += h * h;
         }
-        self.z = [l1, l2, m1]; self.lo.push(pl as f32); self.mi.push(pm as f32); self.hi.push(ph as f32);
+        self.z = [l1, l2, m1]; self.lo.push(pl as f32); self.mi.push(pm as f32); self.hi.push(ph as f32); for (b, e) in self.body.iter_mut().zip([el, em, eh]) { b.push((e / HOP as f64).sqrt() as f32); }
         let gl = (300.0 * (el / HOP as f64).sqrt()).ln_1p();
         let gh = (300.0 * (eh / HOP as f64).sqrt()).ln_1p();
         self.env.push(((gl - self.prev[0]).max(0.0) + 0.35 * (gh - self.prev[1]).max(0.0)) as f32); self.prev = [gl, gh];
@@ -48,7 +49,7 @@ impl Bands {
     pub fn wave(&self, len: usize) -> Wave {
         let top = self.lo.iter().chain(&self.mi).chain(&self.hi).fold(1e-6f64, |t, x| t.max(*x as f64)); let n = (len / HOP).max(self.lo.len());
         let q = |f: &[f32]| { let mut v: Vec<u8> = f.iter().map(|x| ((*x as f64 / top).sqrt() * 255.0).min(255.0) as u8).collect(); v.resize(n, 0); v };
-        Wave { lo: q(&self.lo), mi: q(&self.mi), hi: q(&self.hi) }
+        Wave { lo: q(&self.lo), mi: q(&self.mi), hi: q(&self.hi), body: [q(&self.body[0]), q(&self.body[1]), q(&self.body[2])] }
     }
 }
 
