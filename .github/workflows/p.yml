@@ -1,0 +1,10 @@
+name: Publicar Android
+on: { push: { branches: [publicar-android] } }
+permissions: { contents: write }
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release upload android 404Hz-Android-*.apk
