@@ -1,0 +1,11 @@
+- El teléfono controla la computadora aunque sea él quien da la zona wifi, casi sin retraso, y la encuentra solo
+- La app del teléfono abre directo en los platos
+- Línea del punto Cue en las ondas, también en el teléfono
+- Controladores: sin saltos al tomar un fader, y loops, saltos, efectos y pads asignables
+- Escribe el número de pulsos del loop, y más colores para tus carpetas
+- Las carpetas de un disco externo solo salen cuando está conectado
+- Comandos para las teclas: escríbelos, pruébalos y dales una tecla en Configuración → Teclado
+- Al reproducir, la canción suena tal cual, sin moverse para cuadrar. Automix sí las cuadra
+- Canciones y vídeos de cualquier duración, sin cargar el equipo
+- Arrastra archivos desde tus carpetas a Lista, Karaoke o Automix
+- En Linux, los discos externos aparecen solos

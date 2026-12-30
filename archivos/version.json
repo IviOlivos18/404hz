@@ -1,0 +1,42 @@
+{
+  "app": "404hz",
+  "version": "1.3.0",
+  "notes": [
+    "El teléfono controla la computadora aunque sea él quien da la zona wifi, casi sin retraso, y la encuentra solo",
+    "La app del teléfono abre directo en los platos",
+    "Línea del punto Cue en las ondas, también en el teléfono",
+    "Controladores: sin saltos al tomar un fader, y loops, saltos, efectos y pads asignables",
+    "Escribe el número de pulsos del loop, y más colores para tus carpetas",
+    "Las carpetas de un disco externo solo salen cuando está conectado",
+    "Comandos para las teclas: escríbelos, pruébalos y dales una tecla en Configuración → Teclado",
+    "Al reproducir, la canción suena tal cual, sin moverse para cuadrar. Automix sí las cuadra",
+    "Canciones y vídeos de cualquier duración, sin cargar el equipo",
+    "Arrastra archivos desde tus carpetas a Lista, Karaoke o Automix",
+    "En Linux, los discos externos aparecen solos"
+  ],
+  "files": {
+    "linux-x86_64": {
+      "name": "404Hz-linux-x86_64",
+      "size": 20117696,
+      "sha256": "1d7f6065abc4207fff10c063e33caa019bf72a013d48619db1b1a222b4964d93"
+    },
+    "windows-x86_64": {
+      "name": "404Hz-windows-x86_64.exe",
+      "size": 18247680,
+      "sha256": "4c569e8b941ae7749f2d5d01049a210b6590010ede3b3d2b56fb08d709c3c505"
+    }
+  },
+  "launcher_version": "1.2.2",
+  "launcher": {
+    "linux-x86_64": {
+      "name": "404Hz-Launcher-linux-x86_64",
+      "size": 10815080,
+      "sha256": "f17affef40b4fe59d2e98498297131c26f49846b0e774a8ce714033e8dc1f90a"
+    },
+    "windows-x86_64": {
+      "name": "404Hz-Launcher-windows-x86_64.exe",
+      "size": 8735744,
+      "sha256": "c38e8305e4731fb0e69f924f98da42978185233eb05af6001675118cd56eacfb"
+    }
+  }
+}
