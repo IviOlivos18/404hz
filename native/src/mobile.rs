@@ -484,6 +484,8 @@ impl Mobile {
             let px = plot.left() + frac as f32 * plot.width();
             painter.line_segment([pos2(px, plot.center().y - height), pos2(px, plot.center().y + height)], line);
         }
+        let cue = ((deck.cue - begin) / visible) as f32;
+        if (0.0..=1.0).contains(&cue) { let mut m = egui::Mesh::default(); crate::widgets::cue_line(&mut m, plot.left() + cue * plot.width(), plot, 4.0); painter.add(egui::Shape::mesh(m)); }
         painter.line_segment([plot.center_top(), plot.center_bottom()], Stroke::new(1.0, pal().ink));
     }
 

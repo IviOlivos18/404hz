@@ -34,6 +34,7 @@ enum Plan { Phone(Mode), Fixed(Vec<(u8, u8)>) }
 pub fn cards() -> Vec<(String, u16)> {
     let mut v: Vec<(String, u16)> = vec![]; for d in cpal::default_host().output_devices().into_iter().flatten() { let Ok(n) = d.description().map(|x| x.name().to_string()) else { continue }; /* ALSA mezcla las tarjetas con piezas internas suyas, que no son salidas. */ if cfg!(target_os = "linux") && d.description().is_ok_and(|x| x.driver().is_some_and(|s| !s.contains("CARD="))) { continue; } let c = d.default_output_config().map_or(0, |c| c.channels()); match v.iter_mut().find(|x| x.0 == n) { Some(x) => x.1 = x.1.max(c), None => v.push((n, c)) } } v
 }
+#[cfg(not(target_os = "android"))]
 /// La tarjeta de 4 canales del propio controlador, si la tiene. Los nombres son «Studio 2A, USB Audio» o «Altavoces (Studio 2A)».
 pub fn card_of(controller: &str, cards: &[(String, u16)]) -> Option<String> {
     let base = crate::midi::model(controller).to_lowercase().replace(" midi", ""); let base = base.trim(); if base.len() < 4 { return None; } cards.iter().find(|(n, c)| *c >= 4 && n.to_lowercase().contains(base)).map(|x| x.0.clone())
