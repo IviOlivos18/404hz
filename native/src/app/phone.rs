@@ -54,7 +54,8 @@ struct Hub { token: String, stop: AtomicBool, conns: AtomicUsize, last: Mutex<Ha
 pub struct Phone { /// Onda enviada de cada plato, y respuestas que se preparan aparte para no frenar la ventana.
     ips: Vec<(Ipv4Addr, &'static str)>, /// Enseñar el código aunque ya haya un teléfono.
     more: bool, /// La que eligió el usuario si el equipo está en varias redes.
-    ip: Option<Ipv4Addr>, waves: [usize; 2], late: (Sender<(&'static str, Value)>, Receiver<(&'static str, Value)>), net: Option<bool>, yt: String, wall: Arc<Mutex<Wall>>, hub: Arc<Hub>, port: u16, rx: Receiver<Msg>, pub url: String, qr: Option<(usize, Vec<bool>)>, checked: Instant, sent: Instant, lib: (Option<(u64, usize, usize)>, Instant), book: (Option<(u64, usize, usize)>, Arc<Vec<Track>>), shelf: Arc<Mutex<(PathBuf, Vec<PathBuf>, Arc<Vec<Track>>)>>, held: HashSet<String>, touched: [bool; 2], pub n: usize }
+    ip: Option<Ipv4Addr>, waves: [usize; 2], late: (Sender<(&'static str, Value)>, Receiver<(&'static str, Value)>), net: Option<bool>, yt: String, /// Cola de Automix ya enviada.
+    queue: (Option<Vec<PathBuf>>, u64, Instant), wall: Arc<Mutex<Wall>>, hub: Arc<Hub>, port: u16, rx: Receiver<Msg>, pub url: String, qr: Option<(usize, Vec<bool>)>, checked: Instant, sent: Instant, lib: (Option<(u64, usize, usize)>, Instant), book: (Option<(u64, usize, usize)>, Arc<Vec<Track>>), shelf: Arc<Mutex<(PathBuf, Vec<PathBuf>, Arc<Vec<Track>>)>>, held: HashSet<String>, touched: [bool; 2], pub n: usize }
 
 /// ¿Es wifi? El teléfono siempre entra por ahí, también cuando es él quien da la zona wifi.
 fn wireless(name: &str) -> bool { if cfg!(target_os = "linux") { Path::new("/sys/class/net").join(name).join("wireless").exists() } else { let n = name.to_lowercase(); ["wi-fi", "wifi", "wlan", "wireless", "inal"].iter().any(|x| n.contains(x)) } }
@@ -146,7 +147,7 @@ impl Phone {
             h.conns.fetch_add(1, Relaxed); let (h, tx, wake) = (h.clone(), tx.clone(), wake.clone()); std::thread::spawn(move || { serve(&h, s, &tx, &*wake); h.conns.fetch_sub(1, Relaxed); });
         });
         let h = hub.clone(); std::thread::spawn(move || call_out(&h, port));
-        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { ips: vec![], more: false, ip: None, waves: [usize::MAX; 2], late: std::sync::mpsc::channel(), net: None, yt: String::new(), wall: Default::default(), hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), book: Default::default(), shelf: Default::default(), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); if cfg!(windows) { let w = p.wall.clone(); std::thread::spawn(move || { let on = walled(); w.lock().unwrap().on = on; }); } Ok(p)
+        let old = Instant::now().checked_sub(Duration::from_secs(9)).unwrap_or_else(Instant::now); let mut p = Self { ips: vec![], more: false, ip: None, waves: [usize::MAX; 2], late: std::sync::mpsc::channel(), net: None, yt: String::new(), queue: (None, 0, old), wall: Default::default(), hub, port, rx, url: String::new(), qr: None, checked: old, sent: old, lib: (None, old), book: Default::default(), shelf: Default::default(), held: HashSet::new(), touched: [false; 2], n: 0 }; p.address(); if cfg!(windows) { let w = p.wall.clone(); std::thread::spawn(move || { let on = walled(); w.lock().unwrap().on = on; }); } Ok(p)
     }
     /// Dirección y código QR; se rehacen si cambia la red.
     fn address(&mut self) { self.checked = Instant::now(); if cfg!(target_os = "linux") { self.wall.lock().unwrap().on = walled(); } self.ips = lan(); let ip = self.ip.filter(|i| self.ips.iter().any(|x| x.0 == *i)).or(self.ips.first().map(|x| x.0)); let url = ip.map(|i| format!("http://{i}:{}/?k={}", self.port, self.hub.token)).unwrap_or_default(); if url != self.url { self.qr = qrcode::QrCode::new(&url).ok().filter(|_| !url.is_empty()).map(|q| (q.width(), q.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect())); self.url = url; } }
@@ -174,7 +175,7 @@ impl App {
     fn phone_roots(&self) -> Vec<(String, PathBuf)> { let mut v: Vec<(String, PathBuf)> = vec![]; let named = |p: &PathBuf| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p.clone()); for (n, p) in self.store.pins.iter().chain(&self.store.roots).filter(|p| !self.x.away.contains(*p)).map(named).chain(self.roots.iter().cloned()) { if p.parent().is_some() && !v.iter().any(|x| x.1 == p) { v.push((n, p)); } } v }
     /// Una página de canciones para el teléfono: `*` es toda la música, vacío las carpetas de arriba y lo demás una carpeta. Se prepara en otro hilo.
     fn phone_list(&self, p: &mut Phone, m: &Value, ctx: &egui::Context) {
-        let at = m["id"].as_str().unwrap_or("").to_string(); let q = m["q"].as_str().unwrap_or("").chars().take(200).collect::<String>(); let from = m["from"].as_u64().unwrap_or(0) as usize; let many = m["many"].as_u64().unwrap_or(80).clamp(1, 400) as usize; let k = m["k"].clone(); let roots = self.phone_roots();
+        let at = m["id"].as_str().unwrap_or("").to_string(); let q = m["q"].as_str().unwrap_or("").chars().take(200).collect::<String>(); let from = m["from"].as_u64().unwrap_or(0) as usize; let many = m["many"].as_u64().unwrap_or(80).clamp(1, 400) as usize; let k = m["k"].clone(); /* Toda la carpeta a Automix. */ let every = m["every"] == true; let roots = self.phone_roots();
         if at.is_empty() { p.push("list", json!({ "k": k, "at": "", "from": 0, "total": 0, "dirs": roots.iter().map(|(n, p)| json!([n, p.to_string_lossy()])).collect::<Vec<_>>(), "songs": [] }).to_string()); return; }
         let all = at == "*"; let sig = self.phone_sig(); if all && p.book.0 != Some(sig) { let mut seen = HashSet::new(); let mut l: Vec<Track> = self.store.tracks.values().chain(&self.files).filter(|t| !t.bad && seen.insert(&t.path)).cloned().collect(); l.sort_by_cached_key(|t| t.title.to_lowercase()); p.book = (Some(sig), Arc::new(l)); }
         let known: HashMap<PathBuf, Track> = if all { HashMap::new() } else { self.store.tracks.iter().filter(|(p, _)| p.parent().is_some_and(|d| d == Path::new(&at))).map(|(p, t)| (p.clone(), t.clone())).collect() }; let (tx, c, book, shelf) = (p.late.0.clone(), ctx.clone(), p.book.1.clone(), p.shelf.clone());
@@ -184,10 +185,12 @@ impl App {
                 // La carpeta abierta se recuerda: pedir la página siguiente no vuelve a leer el disco.
                 let mut s = shelf.lock().unwrap(); if from == 0 && q.is_empty() || s.0 != Path::new(&at) { let (d, f) = library::list(Path::new(&at)); *s = (PathBuf::from(&at), d, Arc::new(f)); }
                 if from == 0 { let f = q.to_lowercase(); dirs = s.1.iter().map(|p| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p)).filter(|(n, _)| n.to_lowercase().contains(&f)).take(1000).map(|(n, p)| json!([n, p.to_string_lossy()])).collect(); } s.2.clone() };
-            let hit: Vec<&Track> = songs.iter().filter(|t| q.trim().is_empty() || library::matches(known.get(&t.path).unwrap_or(t), &q)).collect(); let page: Vec<Value> = hit.iter().skip(from).take(many).map(|t| known.get(&t.path).unwrap_or(t)).map(|t| json!({ "id": t.path.to_string_lossy(), "title": t.title, "artist": t.artist, "bpm": t.bpm, "key": t.key })).collect();
+            let hit: Vec<&Track> = songs.iter().filter(|t| q.trim().is_empty() || library::matches(known.get(&t.path).unwrap_or(t), &q)).collect(); if every { let l: Vec<&Track> = hit.iter().filter(|t| !t.bad).map(|t| known.get(&t.path).unwrap_or(t)).collect(); let _ = tx.send(("qall", json!(l))); c.request_repaint(); return; } let page: Vec<Value> = hit.iter().skip(from).take(many).map(|t| known.get(&t.path).unwrap_or(t)).map(|t| json!({ "id": t.path.to_string_lossy(), "title": t.title, "artist": t.artist, "bpm": t.bpm, "key": t.key })).collect();
             let _ = tx.send(("list", json!({ "k": k, "at": at, "from": from, "total": hit.len(), "dirs": dirs, "songs": page }))); c.request_repaint();
         });
     }
+    /// Una canción pedida por el teléfono: de la biblioteca o de una carpeta que puede ver.
+    fn phone_song(&self, id: &str) -> Option<Track> { self.known(Path::new(id)).or_else(|| { let l: Vec<PathBuf> = self.phone_roots().into_iter().map(|r| r.1).collect(); let q = PathBuf::from(id); (library::is_audio(&q) && q.is_file() && inside(&q, &l).is_some()).then(|| library::track(&q)) }) }
     fn phone_sig(&self) -> (u64, usize, usize) { (self.x.heard, self.files.len(), self.store.tracks.len()) }
     /// ¿Hay internet en la computadora? Solo hace falta para YouTube.
     fn phone_net(&self, p: &Phone, ctx: &egui::Context) { let (tx, c) = (p.late.0.clone(), ctx.clone()); std::thread::spawn(move || { let _ = tx.send(("net", json!(crate::youtube::online()))); c.request_repaint(); }); }
@@ -199,17 +202,32 @@ impl App {
                 ("set", _, Some(v)) => self.set_ctl(&ids(&m), v as f32), ("down", ..) => { let id = ids(&m); self.press(&id, true); p.held.insert(id); } ("up", ..) => { let id = ids(&m); if p.held.remove(&id) { self.press(&id, false); } }
                 ("touch", Some(d), Some(v)) => { p.touched[d] = v != 0.0; self.jog_touch(d, v != 0.0); } ("jog", Some(d), Some(v)) => self.jog_turn(d, v.clamp(-2.0, 2.0), false),
                 ("list", ..) => self.phone_list(&mut p, &m, ctx), ("net", ..) => { p.net = None; self.phone_net(&p, ctx); }
-                ("load", Some(d), _) => if let Some(t) = self.known(Path::new(&ids(&m))).or_else(|| { let l: Vec<PathBuf> = self.phone_roots().into_iter().map(|r| r.1).collect(); let q = PathBuf::from(ids(&m)); (library::is_audio(&q) && q.is_file() && inside(&q, &l).is_some()).then(|| library::track(&q)) }) { if self.playing(d) { p.push("msg", json!(format!("El plato {} está sonando: páusalo antes de cargar", ["A", "B"][d])).to_string()); } else { self.load(d, t); } },
+                ("load", Some(d), _) => if let Some(t) = self.phone_song(&ids(&m)) { if self.playing(d) { p.push("msg", json!(format!("El plato {} está sonando: páusalo antes de cargar", ["A", "B"][d])).to_string()); } else { self.load(d, t); } },
                 ("yt", ..) => if let Some(q) = m["q"].as_str().filter(|q| q.len() <= 500) { self.phone_net(&p, ctx); self.x.yt.query = q.to_string(); self.youtube_search(ctx); }
+                // Automix: la cola es la misma que se ve en la computadora. Lo que diga la app se enseña también en el teléfono.
+                (k @ ("auto" | "mixnow" | "qadd" | "qyt" | "qtop" | "qup" | "qdel" | "qsort" | "qshuffle" | "qclear"), ..) => {
+                    let id = ids(&m); let path = PathBuf::from(&id); let i = self.store.queue.iter().position(|q| *q == path); let mut say = true;
+                    match (k, i) {
+                        ("auto", _) => self.automix(v.is_some_and(|v| v != 0.0)), ("mixnow", _) => self.mix_now(), ("qadd", _) => if let Some(t) = self.phone_song(&id) { self.enqueue(vec![t]); },
+                        ("qyt", _) => if let Some(v) = self.x.yt.rows.iter().find(|v| v.id == id).cloned() { let t = self.youtube_payload(&v); if !self.youtube_drop(&t, To::Side(true)) { self.enqueue(vec![t]); } },
+                        _ => { say = false; match (k, i) { ("qtop", Some(i)) => { let q = self.store.queue.remove(i); self.store.queue.insert(0, q); } ("qup", Some(i)) if i > 0 => self.store.queue.swap(i - 1, i), ("qdel", Some(i)) => { self.store.queue.remove(i); } ("qsort", _) => self.sort_queue(), ("qshuffle", _) => self.shuffle_queue(), ("qclear", _) => self.store.queue.clear(), _ => {} } if self.x.auto.on { self.x.auto.queue = true; } self.touch(); }
+                    }
+                    if say && !(k == "auto" && self.x.auto.on) && !self.status.is_empty() { p.push("msg", json!(self.status).to_string()); }
+                }
                 ("ytmore", ..) => self.youtube_more(ctx),
                 ("ytload", Some(d), _) => { let id = ids(&m); if self.playing(d) { p.push("msg", json!(format!("El plato {} está sonando: páusalo antes de cargar", ["A", "B"][d])).to_string()); } else if let Some(v) = self.x.yt.rows.iter().find(|v| v.id == id).cloned() { let t = self.youtube_payload(&v); self.load(d, t); } }
                 _ => {} } }
         } }
         if p.checked.elapsed() > Duration::from_secs(3) { p.address(); }
-        while let Ok((t, v)) = p.late.1.try_recv() { if t == "net" { p.net = v.as_bool(); } else { p.push(t, v.to_string()); } }
+        while let Ok((t, v)) = p.late.1.try_recv() { if t == "net" { p.net = v.as_bool(); } else if t == "qall" { if let Ok(l) = serde_json::from_value::<Vec<Track>>(v) && !l.is_empty() { self.enqueue(l); p.push("msg", json!(self.status).to_string()); } } else { p.push(t, v.to_string()); } }
         if p.n > 0 {
             for d in 0..2 { let k = &self.decks[d]; let w = k.wave.as_ref().filter(|_| k.track.is_some()); let id = w.map_or(0, |_| k.seen); if p.waves[d] != id { p.waves[d] = id; p.push(["waveA", "waveB"][d], wave_event(w.map(|w| &**w), self.sr)); } }
             /* Un botón se refleja enseguida; lo demás, diez veces por segundo. */ if fresh || p.sent.elapsed() >= Duration::from_millis(95) { p.sent = Instant::now(); p.push("state", self.phone_state().to_string()); let y = self.phone_youtube(p.net); if y != p.yt { p.push("yt", y.clone()); p.yt = y; } }
+            // La cola solo viaja cuando cambia, y de una larga basta el principio.
+            if p.queue.0.as_ref() != Some(&self.store.queue) || p.queue.1 != self.x.heard && p.queue.2.elapsed() > Duration::from_secs(2) {
+                let rows: Vec<Value> = self.store.queue.iter().take(200).map(|q| { let t = self.store.tracks.get(q); json!({ "id": q.to_string_lossy(), "title": t.map_or_else(|| q.file_stem().unwrap_or_default().to_string_lossy().into_owned(), |t| t.title.clone()), "artist": t.map_or("", |t| &t.artist), "bpm": t.map_or(0.0, |t| t.bpm), "key": t.map_or("", |t| &t.key) }) }).collect();
+                p.push("queue", json!({ "total": self.store.queue.len(), "rows": rows }).to_string()); p.queue = (Some(self.store.queue.clone()), self.x.heard, Instant::now());
+            }
             // Solo un aviso de que hay cambios; las canciones se piden por páginas.
             let sig = self.phone_sig(); if p.lib.0 != Some(sig) && p.lib.1.elapsed() > Duration::from_secs(2) { p.lib = (Some(sig), Instant::now()); p.push("lib", json!(sig.2).to_string()); }
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -225,7 +243,7 @@ impl App {
             let t = self.decks[d].track.as_ref(); decks.insert(n.to_string(), json!({ "title": t.map_or("", |t| &t.title), "artist": t.map_or("", |t| &t.artist), "bpm": t.map_or(0.0, |t| t.bpm * self.sh.deck[d].rate.get()), "pos": if t.is_some() { self.pos(d) / self.sr } else { 0.0 }, "dur": if t.is_some() { self.decks[d].n / self.sr } else { 0.0 },
                 "rate": self.sh.deck[d].v.get(), "first": t.map_or(0.0, |t| t.first), "beat": t.map_or(0.0, |t| if t.bpm > 0.0 { 60.0 / t.bpm } else { 0.0 }), "key": t.map_or("", |t| &t.key), "level": (self.sh.deck[d].level.get().clamp(0.0, 1.0) * 50.0).round() / 50.0, "tones": self.tones(d).map(hex), "cue": t.map(|_| self.decks[d].cue / self.sr), "cues": t.map_or(vec![], |t| t.cues.iter().enumerate().filter_map(|(i, c)| c.map(|c| json!([c, hex(CUES[i])]))).collect()), "wait": self.phone_wait(d) }));
         } for k in ["xfader", "sampvol"] { v.insert(k.into(), json!(self.ctl(k))); }
-        json!({ "d": decks, "ui": skin, "wide": WIDE, "style": self.store.wave % 3, "bank": self.bank_name(), "col": { "A": hex(pal().col[0]), "B": hex(pal().col[1]) }, "pads": (0..8).map(|i| self.pad_name(i)).collect::<Vec<_>>(), "v": v, "on": on })
+        json!({ "d": decks, "ui": skin, "wide": WIDE, "style": self.store.wave % 3, "bank": self.bank_name(), "auto": self.x.auto.on, "mixing": self.mixing(), "col": { "A": hex(pal().col[0]), "B": hex(pal().col[1]) }, "pads": (0..8).map(|i| self.pad_name(i)).collect::<Vec<_>>(), "v": v, "on": on })
     }
     pub fn phone_tab(&mut self, ui: &mut Ui) {
         let step = |ui: &mut Ui, n: &str, t: &str| { ui.horizontal_top(|ui| { let (q, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover()); ui.painter().circle_filled(q.center(), 12.0, mix(pal().panel, pal().col[0], 0.25)); ui.painter().text(q.center(), Align2::CENTER_CENTER, n, egui::FontId::proportional(13.0), pal().col[0]); ui.add_space(4.0); ui.vertical(|ui| { ui.add_space(3.0); ui.label(t); }); }); ui.add_space(6.0); };

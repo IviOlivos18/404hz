@@ -2,7 +2,8 @@
 use super::*;
 use crate::midi::Ev;
 #[derive(Default)]
-pub struct Auto { pub on: bool, pub queue: bool, manual: bool, fade: Option<Fade>, pending: Option<(usize, PathBuf, Option<usize>)> }
+pub struct Auto { pub on: bool, pub queue: bool, manual: bool, /// Pasar ya a la siguiente de la cola, sin esperar al final.
+    skip: bool, fade: Option<Fade>, pending: Option<(usize, PathBuf, Option<usize>)> }
 struct Fade { from: usize, to: usize, start: f32, end: f32, t: Instant, len: f64, auto: bool }
 pub const STEPS: [(&str, &str); 21] = [("play", "pulsa Reproducir"), ("cue", "pulsa Cue"), ("sync", "pulsa Sync"), ("jog", "apoya la mano en el jog, gíralo una vuelta completa hacia delante y pulsa Listo"), ("pitch", "mueve el fader de tempo de punta a punta"), ("vol", "mueve el fader de volumen"), ("gain", "gira la ganancia (Gain o Trim)"), ("high", "gira los agudos"), ("mid", "gira los medios"), ("low", "gira los graves"), ("filter", "gira el filtro"), ("pfl", "pulsa la preescucha de auriculares"), ("load", "pulsa Cargar"), ("loop4", "pulsa Loop"), ("fx", "pulsa el botón de efecto"), ("hc1", "pulsa el pad 1"), ("hc2", "pulsa el pad 2"), ("hc3", "pulsa el pad 3"), ("hc4", "pulsa el pad 4"), ("hc5", "pulsa el pad 5"), ("hc6", "pulsa el pad 6")];
 /// Lo que no todos los aparatos tienen: va al final del asistente.
@@ -74,13 +75,13 @@ impl App {
 
     // ---- Automix ----
     pub fn known(&self, p: &Path) -> Option<Track> { self.store.tracks.get(p).cloned().or_else(|| self.files.iter().find(|t| t.path == p).cloned()) }
-    pub fn enqueue(&mut self, l: Vec<Track>) { let n = l.len(); let name = l.last().map(|t| t.title.clone()).unwrap_or_default(); for t in l { self.store.tracks.entry(t.path.clone()).or_insert(t.clone()); self.store.queue.retain(|p| *p != t.path); self.store.queue.push(t.path); } if self.x.auto.on { self.x.auto.queue = true; } self.status = if n == 1 { format!("{name} está en la cola de Automix") } else { format!("{n} pistas en la cola de Automix") }; self.touch(); }
+    pub fn enqueue(&mut self, l: Vec<Track>) { let n = l.len(); let name = l.last().map(|t| t.title.clone()).unwrap_or_default(); let mut seen: std::collections::HashSet<PathBuf> = l.iter().map(|t| t.path.clone()).collect(); self.store.queue.retain(|p| !seen.contains(p)); for t in l { if seen.remove(&t.path) { self.store.queue.push(t.path.clone()); self.store.tracks.entry(t.path.clone()).or_insert(t); } } if self.x.auto.on { self.x.auto.queue = true; } self.status = if n == 1 { format!("{name} está en la cola de Automix") } else { format!("{n} pistas en la cola de Automix") }; self.touch(); }
     pub fn mixing(&self) -> bool { self.x.auto.fade.is_some() }
     pub fn drop_fade(&mut self) { self.x.auto.fade = None; }
     pub fn automix(&mut self, on: bool) { if on && self.x.p.trial.is_some() { self.status = "Sal de Sandbox para usar Automix".into(); return; } if on { self.x.p.karaoke = false; } /* Parar a media mezcla no deja el plato atado al otro. */ if let Some(t) = self.x.auto.fade.as_ref().map(|f| f.to) { self.free(t); } let manual = on && !self.playing(0) && !self.playing(1); self.x.auto = Auto { on, queue: !self.store.queue.is_empty(), manual, ..Default::default() }; if on { self.status = "Automix en marcha".into(); } }
     /// Mezcla ahora hacia el otro plato en ocho segundos.
     pub fn mix_now(&mut self) {
-        let live = [self.playing(0), self.playing(1)]; let from = match live { [true, true] => (self.xf > 0.5) as usize, [true, _] => 0, [_, true] => 1, _ => { self.status = "No hay nada sonando que mezclar".into(); return; } }; let to = 1 - from; if self.decks[to].track.is_none() { self.status = "Carga antes una pista en el otro plato".into(); return; }
+        let live = [self.playing(0), self.playing(1)]; let from = match live { [true, true] => (self.xf > 0.5) as usize, [true, _] => 0, [_, true] => 1, _ => { self.status = "No hay nada sonando que mezclar".into(); return; } }; let to = 1 - from; if self.x.auto.on && !live[to] && self.x.auto.fade.is_none() && !self.store.queue.is_empty() { self.x.auto.queue = true; self.x.auto.skip = true; self.status = "Pasando a la siguiente".into(); return; } if self.decks[to].track.is_none() { self.status = "Carga antes una pista en el otro plato".into(); return; }
         if !live[to] { self.follow(from, to, 0.1); self.play(to); } self.x.auto.fade = Some(Fade { from, to, start: self.xf, end: to as f32, t: Instant::now(), len: 8.0, auto: false }); self.status = format!("Mezclando hacia el plato {}", ["A", "B"][to]);
     }
     fn follow(&mut self, from: usize, to: usize, lim: f64) { let b = |a: &Self, d: usize| a.decks[d].track.as_ref().map_or(0.0, |t| t.bpm); let r = b(self, from) * self.sh.deck[from].rate.get() / b(self, to).max(1.0); if [r, r * 2.0, r / 2.0].iter().any(|v| (v - 1.0).abs() < lim) { self.free(from); if !self.decks[to].sync { self.sync(to); } self.send(Cmd::Match(to)); } }
@@ -92,14 +93,14 @@ impl App {
         if !self.x.auto.on { return; }
         if let Some((to, path, from)) = self.x.auto.pending.clone() {
             if self.decks[to].loading { return; } self.x.auto.pending = None; self.store.queue.retain(|p| *p != path); self.touch(); if self.decks[to].track.as_ref().is_none_or(|t| t.path != path) { return; } // no se pudo abrir: sigue con la próxima
-            self.x.auto.manual = false; match from.filter(|f| self.playing(*f)) { None => { self.set_ctl("xfader", to as f32); self.play(to); } Some(f) => { self.follow(f, to, 0.08); self.play(to); let len = (self.left(f) - 0.2).clamp(0.25, 16.0); self.x.auto.fade = Some(Fade { from: f, to, start: self.xf, end: to as f32, t: Instant::now(), len, auto: true }); } } return;
+            self.x.auto.manual = false; match from.filter(|f| self.playing(*f)) { None => { self.set_ctl("xfader", to as f32); self.play(to); } Some(f) => { self.follow(f, to, 0.08); self.play(to); let len = (self.left(f) - 0.2).clamp(0.25, if std::mem::take(&mut self.x.auto.skip) { 8.0 } else { 16.0 }); self.x.auto.fade = Some(Fade { from: f, to, start: self.xf, end: to as f32, t: Instant::now(), len, auto: true }); } } return;
         }
         let live = [self.playing(0), self.playing(1)]; if live == [true, true] { return; } let from = live.iter().position(|p| *p);
-        if let Some(f) = from { if self.sh.deck[f].loop_s.get() >= 0.0 || self.left(f) > (self.decks[f].n / self.sr / self.sh.deck[f].rate.get().max(0.1) / 3.0).min(20.0) { return; } } else if !self.x.auto.queue && !self.x.auto.manual { return; }
+        if let Some(f) = from { if !self.x.auto.skip && (self.sh.deck[f].loop_s.get() >= 0.0 || self.left(f) > (self.decks[f].n / self.sr / self.sh.deck[f].rate.get().max(0.1) / 3.0).min(20.0)) { return; } } else if !self.x.auto.queue && !self.x.auto.manual { return; }
         let to = from.map_or((self.xf > 0.5) as usize, |f| 1 - f); if self.decks[to].loading { return; }
         if from.is_none() && !self.x.auto.queue && self.decks[to].track.is_some() { self.x.auto.manual = false; self.set_ctl("xfader", to as f32); self.play(to); return; }
         let next = if self.x.auto.queue { while let Some(p) = self.store.queue.first().cloned() { if self.known(&p).is_some() { break; } self.store.queue.remove(0); } self.store.queue.first().and_then(|p| self.known(p)) } else { let v = self.visible(); let cur = from.and_then(|f| self.decks[f].track.as_ref()).map(|t| t.path.clone()).or(self.sel.clone()); let i = v.iter().position(|t| Some(&t.path) == cur.as_ref()); match i { Some(i) => v.get((i + from.is_some() as usize) % v.len()).cloned(), None => v.first().cloned() } };
-        match next { Some(t) => { self.x.auto.pending = Some((to, t.path.clone(), from)); self.load(to, t); } None => if from.is_none() { self.automix(false); self.status = "Automix ha terminado".into(); } }
+        match next { Some(t) => { self.x.auto.pending = Some((to, t.path.clone(), from)); self.load(to, t); } None => if { self.x.auto.skip = false; from.is_none() } { self.automix(false); self.status = "Automix ha terminado".into(); } }
     }
     /// Encadena cada pista con la más cercana en tempo y tono.
     pub fn sort_queue(&mut self) {
