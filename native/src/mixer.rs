@@ -1,7 +1,7 @@
 //! Mesa completa: recibe órdenes, produce master y cascos. No sabe nada de tarjetas de sonido, así se puede probar sola.
 use crate::dsp::*;
 use crossbeam_queue::ArrayQueue;
-use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}};
+use std::sync::{Arc, atomic::{AtomicU32, AtomicBool, AtomicU64, Ordering::Relaxed}};
 use std::time::Instant;
 
 /// La canción que entra en el mismo plato: de `at` a `at + len` de la que suena, empezando en `start` y avanzando `k` muestras por cada una.
@@ -42,10 +42,15 @@ impl F { pub fn get(&self) -> f64 { f64::from_bits(self.0.load(Relaxed)) } pub f
 pub struct DeckState { pub pos: F, pub at: F, pub v: F, pub rate: F, pub level: F, pub loop_s: F, pub loop_e: F, pub playing: AtomicBool, pub synced: AtomicBool, /// Cuántas veces la canción que entraba se quedó con el plato.
     pub turn: AtomicU64 }
 /// Lo que la interfaz puede leer sin parar el sonido.
-pub struct Shared { pub deck: [DeckState; 2], pub live: [DeckState; 2], pub level: F, pub load: F, pub epoch: Instant, pub cmds: ArrayQueue<Cmd>, pub trash: ArrayQueue<Arc<Pcm>>, pub rec: ArrayQueue<S>, /// Suena la muestra de un efecto.
+pub struct Shared { pub deck: [DeckState; 2], pub live: [DeckState; 2], pub level: F, pub load: F, pub epoch: Instant, pub cmds: ArrayQueue<Cmd>, pub trash: ArrayQueue<Arc<Pcm>>, pub rec: ArrayQueue<S>, /// Lo último que sonó en la mezcla, ya con ecualizador, efectos y samplers, antes del volumen general: con esto se mueven los visuales.
+    pub air: Vec<AtomicU32>, pub air_at: std::sync::atomic::AtomicUsize, /// Suena la muestra de un efecto.
     pub demo: AtomicBool, pub recording: AtomicBool, pub lost: AtomicBool }
+pub const AIR: usize = 8192;
 impl Shared {
-    pub fn new() -> Arc<Self> { Arc::new(Self { deck: Default::default(), live: Default::default(), level: F::default(), load: F::default(), epoch: Instant::now(), cmds: ArrayQueue::new(1024), trash: ArrayQueue::new(64), rec: ArrayQueue::new(1 << 18), recording: false.into(), demo: false.into(), lost: false.into() }) }
+    /// Copia lo que se acaba de oír, de lo más viejo a lo más nuevo.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub fn heard(&self, to: &mut [f32]) { let at = self.air_at.load(std::sync::atomic::Ordering::Acquire).wrapping_sub(to.len()); for (i, x) in to.iter_mut().enumerate() { *x = f32::from_bits(self.air[at.wrapping_add(i) % AIR].load(Relaxed)); } }
+    pub fn new() -> Arc<Self> { Arc::new(Self { deck: Default::default(), live: Default::default(), level: F::default(), load: F::default(), epoch: Instant::now(), cmds: ArrayQueue::new(1024), trash: ArrayQueue::new(64), rec: ArrayQueue::new(1 << 18), recording: false.into(), air: (0..AIR).map(|_| AtomicU32::new(0)).collect(), air_at: Default::default(), demo: false.into(), lost: false.into() }) }
     pub fn send(&self, c: Cmd) { if self.cmds.push(c).is_err() { eprintln!("la cola de órdenes está llena"); } }
     /// Posición estimada ahora mismo, entre dos bloques de audio.
     pub fn pos(&self, d: usize, sr: f64) -> f64 { let s = &self.deck[d]; let dt = (self.epoch.elapsed().as_secs_f64() - s.at.get()).clamp(0.0, 0.05); (s.pos.get() + dt * s.v.get() * sr).max(0.0) }
@@ -193,7 +198,7 @@ impl Mixer {
             let air = if test { &self.live } else { &self.ch }; let c = &air[(!air[0].p.playing && air[1].p.playing) as usize]; let (secs, ph) = ((60.0 / (c.bpm * c.rate()).max(1.0)) as f32, c.beat_pos(self.sr)); self.mfx.tick(secs, ph);
             for i in 0..n {
                 let (mut x, mut z) = ([0.0f32; 2], [0.0f32; 2]); for v in &mut self.voices { let s = match self.own.get(v.pad) { Some(Some(p)) => [p.l.get(v.at).copied().unwrap_or(0.0) * 0.8, p.r.get(v.at).copied().unwrap_or(0.0) * 0.8], _ => [self.pads.get(v.pad).and_then(|p| p.get(v.at)).copied().unwrap_or(0.0); 2] }; let to = if v.trial { &mut z } else { &mut x }; to[0] += s[0]; to[1] += s[1]; v.at += 1; } let g = self.pad_vol.next(); x = [x[0] * g, x[1] * g]; if let Some((p, at)) = &mut self.demo { x[0] += p.l.get(*at).copied().unwrap_or(0.0); x[1] += p.r.get(*at).copied().unwrap_or(0.0); *at += 1; }
-                let m = self.master.next(); let w = self.mfx.run([o[i][0] + x[0], o[i][1] + x[1]]); let y = self.limit.run([w[0] * m, w[1] * m]); o[i] = y; self.peak = self.peak.max(y[0].abs()).max(y[1].abs());
+                let m = self.master.next(); let w = self.mfx.run([o[i][0] + x[0], o[i][1] + x[1]]); let at = self.sh.air_at.load(Relaxed); self.sh.air[at % AIR].store(((w[0] + w[1]) * 0.5).to_bits(), Relaxed); self.sh.air_at.store(at.wrapping_add(1), std::sync::atomic::Ordering::Release); let y = self.limit.run([w[0] * m, w[1] * m]); o[i] = y; self.peak = self.peak.max(y[0].abs()).max(y[1].abs());
                 let (a, b, g) = (self.cue_a.next(), self.cue_b.next(), self.cue_vol.next());
                 if test { let (m, p, s) = (self.t_master.next(), self.t_pad.next(), self.solo.next()); for k in 0..2 { let y = (t[i][k] + z[k] * p) * m; q[i][k] = (((tq[i][k] * a + y * b) * s + y * (1.0 - s)) * g).clamp(-1.0, 1.0); } } else { for k in 0..2 { q[i][k] = ((q[i][k] * a + y[k] * b) * g).clamp(-1.0, 1.0); } }
                 if rec && self.sh.rec.push(y).is_err() { self.sh.lost.store(true, Relaxed); }
@@ -256,6 +261,12 @@ mod tests {
     #[test] fn effects_are_audible_and_stable() { for (k, name) in FxKind::ALL { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 60.0, 440.0), 120.0, 0.0)); s.send(Cmd::Play(0, true)); let dry = run(&mut m, 2.0).0; let (s2, mut m2) = rig(); s2.send(Cmd::Load(0, track(120.0, 60.0, 440.0), 120.0, 0.0)); s2.send(Cmd::Fx(0, FxSet { kind: k, on: true, amt: 1.0, beats: 0.5 })); s2.send(Cmd::Play(0, true)); let wet = run(&mut m2, 2.0).0;
         let d = dry.iter().zip(&wet).map(|(a, b)| (a[0] - b[0]).abs()).sum::<f32>() / dry.len() as f32; assert!(d > 0.01, "{name}: {d}"); let long = run(&mut m2, 20.0).0; assert!(long.iter().all(|x| x[0].is_finite() && x[0].abs() <= 1.0), "{name}"); } }
     #[test] fn un_pad_acepta_otro_sonido() { let (s, mut m) = rig(); s.send(Cmd::Pad(30)); assert!(rms(&run(&mut m, 0.3).0) < 1e-6, "vacío no suena"); let own = track(120.0, 1.0, 440.0); s.send(Cmd::PadSet(30, Some(own.clone()))); s.send(Cmd::PadSet(0, Some(own.clone()))); s.send(Cmd::Pad(30)); assert!(rms(&run(&mut m, 0.5).0) > 0.02); s.send(Cmd::PadSet(30, None)); run(&mut m, 0.1); assert!(rms(&run(&mut m, 0.3).0) < 1e-4, "al quitarlo calla"); assert!(s.trash.pop().is_some(), "lo viejo no se libera en el hilo de audio"); s.send(Cmd::Pad(0)); assert!(rms(&run(&mut m, 0.5).0) > 0.02); s.send(Cmd::PadSet(0, None)); s.send(Cmd::Pad(0)); assert!(rms(&run(&mut m, 0.3).0) > 0.004, "vuelve el original"); }
+    /// Lo que mueve los visuales: una canción, la otra o las dos, según lo que deje pasar el crossfader.
+    #[test] fn los_visuales_oyen_la_mezcla() {
+        let (s, mut m) = rig(); for (d, f) in [(0, 300.0), (1, 2000.0)] { s.send(Cmd::Load(d, track(120.0, 30.0, f), 120.0, 0.0)); s.send(Cmd::Play(d, true)); }
+        for (x, a, b) in [(0.0, true, false), (0.5, true, true), (1.0, false, true)] { s.send(Cmd::Cross(x)); run(&mut m, 0.5); let mut l = vec![0.0; 4800]; s.heard(&mut l); let v: Vec<S> = l.iter().map(|x| [*x; 2]).collect(); assert_eq!((hz(&v, 300.0) > 0.05, hz(&v, 2000.0) > 0.05), (a, b), "crossfader {x}"); }
+        s.send(Cmd::Master(0.0)); run(&mut m, 0.3); let mut l = vec![0.0; 2048]; s.heard(&mut l); assert!(l.iter().any(|x| x.abs() > 0.05), "el volumen general no los apaga");
+    }
     #[test] fn la_muestra_de_un_efecto_no_se_cuela() {
         let (s, mut m) = rig(); let l = [(FxKind::Echo, 0.7), (FxKind::Reverb, 0.5)]; let d = Arc::new(crate::dsp::demo(&l, SR as f32)); let dry = crate::dsp::demo(&[], SR as f32); assert_eq!(d.l.len(), dry.l.len()); assert!(d.l.iter().all(|x| x.abs() <= 1.0) && d.l.iter().zip(&dry.l).any(|(a, b)| (a - b).abs() > 0.05));
         s.send(Cmd::Demo(Some(d.clone()))); assert!(rms(&run(&mut m, 1.0).0) > 0.02); assert!(s.demo.load(Relaxed)); s.send(Cmd::Demo(None)); run(&mut m, 0.2); assert!(rms(&run(&mut m, 0.2).0) < 1e-4 && !s.demo.load(Relaxed));

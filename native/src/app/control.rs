@@ -27,12 +27,12 @@ impl App {
         // Los que duran mientras se mantienen: el pad del plato según su página, y el loop roll.
         if let Some(i) = k.strip_prefix("pad").and_then(|i| i.parse::<usize>().ok()) { if (1..9).contains(&i) { self.pad_press(d, i - 1, down); } return; }
         if let Some(b) = size(k, "roll") { if !down { self.decks[d].lp = None; self.send(Cmd::Roll(d, None)); } else if self.decks[d].track.is_some() { self.roll(d, b); } return; } if !down { return; }
-        match k { "play" => self.play(d), "sync" => self.sync(d), "pfl" => { let p = !self.decks[d].pfl; self.decks[d].pfl = p; self.send(Cmd::Pfl(d, p)); } "keylock" => { let l = !self.decks[d].keylock; self.decks[d].keylock = l; self.send(Cmd::KeyLock(d, l)); } "fx" => { self.decks[d].fx.on ^= true; self.set_fx(d); } "load" => self.load_sel(d),
+        match k { "play" => self.play(d), "sync" => self.sync(d), "pfl" => { let p = !self.decks[d].pfl; self.decks[d].pfl = p; self.send(Cmd::Pfl(d, p)); } "keylock" => { let l = !self.decks[d].keylock; self.decks[d].keylock = l; self.send(Cmd::KeyLock(d, l)); } "tempo0" => if self.x.glide[d].take().is_none() { self.ease(d); }, "fx" => { self.decks[d].fx.on ^= true; self.set_fx(d); } "load" => self.load_sel(d),
             "in" => self.loop_in(d), "out" => self.loop_out(d), "half" => self.loop_key(d, 0.5), "double" => self.loop_key(d, 2.0), "reloop" => self.reloop(d), "fx2" | "fx3" => { let i = (k == "fx3") as usize + 1; let mut f = self.slot(d, i); f.on ^= true; self.set_slot(d, i, f); }
             "page" | "page-" => { let l = super::tools::PAGES; self.x.page[d] = (self.x.page[d] + if k == "page" { 1 } else { l.len() - 1 }) % l.len(); self.status = format!("Pads del plato {}: {}", ["A", "B"][d], l[self.x.page[d]].to_lowercase()); }
             _ => if let Some(b) = size(k, "loop") { self.set_loop(d, b); } else if let Some(b) = k.strip_prefix("jump").and_then(|b| b.parse::<f64>().ok()).filter(|b| b.abs() <= 64.0) { self.jump(d, b); } else if let Some(i) = k.strip_prefix("hc").and_then(|i| i.parse::<usize>().ok()).filter(|i| (1..9).contains(i)) { self.hotcue(d, i - 1); } }
     }
-    pub fn lit(&self, id: &str) -> bool { let Some((d, k)) = split(id) else { return false }; let x = &self.decks[d]; match k { "play" => self.playing(d), "sync" => x.sync, "pfl" => x.pfl, "keylock" => x.keylock, "fx" => x.fx.on, "fx2" | "fx3" => self.slot(d, (k == "fx3") as usize + 1).on, "out" | "reloop" => self.sh.deck[d].loop_s.get() >= 0.0, _ if size(k, "loop").is_some() => self.sh.deck[d].loop_s.get() >= 0.0 && x.lp == size(k, "loop"), _ if k.starts_with("pad") => k[3..].parse::<usize>().is_ok_and(|i| (1..9).contains(&i) && self.pad_face(d, i - 1).1.is_some()), "cue" => x.held_cue, _ => k.strip_prefix("hc").and_then(|i| i.parse::<usize>().ok()).is_some_and(|i| x.track.as_ref().is_some_and(|t| t.cues.get(i.wrapping_sub(1)).copied().flatten().is_some())) } }
+    pub fn lit(&self, id: &str) -> bool { let Some((d, k)) = split(id) else { return false }; let x = &self.decks[d]; match k { "play" => self.playing(d), "sync" => x.sync, "pfl" => x.pfl, "keylock" => x.keylock, "tempo0" => self.x.glide[d].is_some(), "fx" => x.fx.on, "fx2" | "fx3" => self.slot(d, (k == "fx3") as usize + 1).on, "out" | "reloop" => self.sh.deck[d].loop_s.get() >= 0.0, _ if size(k, "loop").is_some() => self.sh.deck[d].loop_s.get() >= 0.0 && x.lp == size(k, "loop"), _ if k.starts_with("pad") => k[3..].parse::<usize>().is_ok_and(|i| (1..9).contains(&i) && self.pad_face(d, i - 1).1.is_some()), "cue" => x.held_cue, _ => k.strip_prefix("hc").and_then(|i| i.parse::<usize>().ok()).is_some_and(|i| x.track.as_ref().is_some_and(|t| t.cues.get(i.wrapping_sub(1)).copied().flatten().is_some())) } }
     fn hand(&mut self, d: usize, on: bool) { if self.decks[d].scratching != on { self.decks[d].scratching = on; self.send(Cmd::Scratch(d, on)); } }
     pub fn jog_touch(&mut self, d: usize, on: bool) { if self.decks[d].track.is_some() { self.x.jog_end[d] = None; self.x.touched[d] = on; self.hand(d, on); } }
     /// turn = fracción de vuelta. Tocando: scratch. Sin tocar: empuja si suena, busca si está en pausa.
@@ -71,7 +71,12 @@ impl App {
     /// Posición del fader de tempo que corresponde a lo que suena, también con sync.
     pub fn pitch_now(&self, d: usize) -> f32 { if self.decks[d].sync { ((self.sh.deck[d].rate.get() - 1.0) / self.decks[d].range * 0.5 + 0.5) as f32 } else { self.decks[d].pitch } }
     /// Vuelve poco a poco al tempo original; si alguien mueve el tempo, lo deja.
-    pub fn glide(&mut self, d: usize) { let p = self.decks[d].pitch; self.x.glided[d] = p; self.x.glide[d] = Some((Instant::now(), p)); }
+    pub fn glide(&mut self, d: usize) { let p = self.decks[d].pitch; self.x.glided[d] = p; self.x.glide[d] = Some((Instant::now(), p, 2.0)); }
+    /// Lo mismo, pero tan despacio que en la mezcla no se nota: segundo y medio por cada 1 %, entre 3 y 12 segundos. Con Sync, lo suelta.
+    pub fn ease(&mut self, d: usize) {
+        let real = if self.decks[d].sync { self.sh.deck[d].rate.get() - 1.0 } else { (self.decks[d].pitch as f64 * 2.0 - 1.0) * self.decks[d].range }; if real.abs() > self.decks[d].range + 1e-6 { self.decks[d].range = [0.08, 0.16, 0.5].into_iter().find(|r| real.abs() <= *r).unwrap_or(0.5); }
+        let p = (real / self.decks[d].range * 0.5 + 0.5) as f32; self.set_pitch(d, p); if self.decks[d].pitch == 0.5 { self.x.glide[d] = None; return; } self.glide(d); if let Some(g) = &mut self.x.glide[d] { g.2 = (real.abs() as f32 * 150.0).clamp(3.0, 12.0); }
+    }
     fn free(&mut self, d: usize) { if self.decks[d].sync { let p = self.pitch_now(d); self.set_pitch(d, p); } }
 
     // ---- Automix ----
@@ -89,7 +94,7 @@ impl App {
     fn follow(&mut self, from: usize, to: usize, lim: f64) { let b = |a: &Self, d: usize| a.decks[d].track.as_ref().map_or(0.0, |t| t.bpm); let r = b(self, from) * self.sh.deck[from].rate.get() / b(self, to).max(1.0); if [r, r * 2.0, r / 2.0].iter().any(|v| (v - 1.0).abs() < lim) { self.free(from); if !self.decks[to].sync { self.sync(to); } self.send(Cmd::Match(to)); } }
     fn left(&self, d: usize) -> f64 { (self.decks[d].n - self.pos(d)) / self.sr / self.sh.deck[d].rate.get().max(0.1) }
     pub fn auto_tick(&mut self) {
-        for d in 0..2 { if let Some((t, p)) = self.x.glide[d] { let k = (t.elapsed().as_secs_f32() / 2.0).min(1.0); if self.decks[d].sync || (self.decks[d].pitch - self.x.glided[d]).abs() > 1e-4 { self.x.glide[d] = None; continue; } self.set_pitch(d, p + (0.5 - p) * k); self.x.glided[d] = self.decks[d].pitch; if k == 1.0 { self.x.glide[d] = None; } } }
+        for d in 0..2 { if let Some((t, p, secs)) = self.x.glide[d] { let k = (t.elapsed().as_secs_f32() / secs).min(1.0); if self.decks[d].sync || (self.decks[d].pitch - self.x.glided[d]).abs() > 1e-4 { self.x.glide[d] = None; continue; } self.set_pitch(d, p + (0.5 - p) * k); self.x.glided[d] = self.decks[d].pitch; if k == 1.0 { self.x.glide[d] = None; } } }
         if let Some(f) = &self.x.auto.fade { let k = (f.t.elapsed().as_secs_f64() / f.len).min(1.0); let v = f.start + (f.end - f.start) * k as f32; let (from, to, auto) = (f.from, f.to, f.auto); self.set_ctl("xfader", v);
             if k == 1.0 { self.x.auto.fade = None; self.send(Cmd::Play(from, false)); self.sh.deck[from].playing.store(false, Relaxed); self.free(to); if auto { self.glide(to); } } return; }
         self.solo_check(); if !self.x.auto.on { return; }

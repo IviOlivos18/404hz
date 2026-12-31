@@ -67,7 +67,7 @@ pub fn knob(ui: &mut Ui, c: Pos2, rad: f32, id: impl std::hash::Hash + std::fmt:
 pub fn fader(ui: &mut Ui, q: Rect, id: impl std::hash::Hash + std::fmt::Debug, v: &mut f32, home: f32, down: bool) -> bool {
     let up = q.height() > q.width(); let x = ui.interact(q, ui.scope_id().with(id), Sense::click_and_drag()); let p = ui.painter(); let len = if up { q.height() } else { q.width() } - 14.0; let ax = if up { vec2(0.0, if down { 1.0 } else { -1.0 } / len) } else { vec2(1.0 / len, 0.0) }; let ch = nudge(ui, &x, v, ax, home);
     let track = if up { Rect::from_center_size(q.center(), vec2(5.0, q.height())) } else { Rect::from_center_size(q.center(), vec2(q.width(), 5.0)) }; p.rect_filled(track, 2.0, pal().well);
-    let k = if up && !down { 1.0 - *v } else { *v }; let c = if up { pos2(q.center().x, q.top() + 7.0 + len * k) } else { pos2(q.left() + 7.0 + len * k, q.center().y) }; let cap = Rect::from_center_size(c, if up { vec2(q.width().min(28.0), 14.0) } else { vec2(16.0, q.height().min(22.0)) });
+    let k = if up && !down { 1.0 - *v } else { *v }; let c = if up { pos2(q.center().x, q.top() + 7.0 + len * k) } else { pos2(q.left() + 7.0 + len * k, q.center().y) }; let cap = Rect::from_center_size(c, if up { if q.width() >= 36.0 && down { vec2(q.width(), 18.0) } else { vec2(q.width().min(28.0), 14.0) } } else { vec2(16.0, q.height().min(22.0)) });
     p.rect_filled(cap, 3.0, if x.hovered() || x.dragged() { mix(pal().dim, pal().ink, 0.3) } else { Color32::from_rgb(0x86, 0x82, 0x88) }); if up { p.hline(cap.x_range(), c.y, Stroke::new(2.0, pal().ink)); } else { p.vline(c.x, cap.y_range(), Stroke::new(2.0, pal().ink)); } ch
 }
 /// Volumen en cuadros: verde, amarillo cerca del tope y rojo al saturar.
@@ -94,7 +94,7 @@ pub fn cue_line(m: &mut Mesh, x: f32, q: Rect, s: f32) {
 }
 /// Iconos del buscador, dibujados con líneas para que se vean nítidos a cualquier tamaño.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Icon { Find, Cross, Note, Clock, Match, List, Plus, Import, Folder, Film, Screen, Home, Disk, Pin, Phones, Gear, Mobile, Calendar, Rec, Stop, Chip, Sliders, Keys, Drop, Bag }
+pub enum Icon { Flask, Find, Cross, Note, Clock, Match, List, Plus, Import, Folder, Film, Screen, Home, Disk, Pin, Phones, Gear, Mobile, Calendar, Rec, Stop, Chip, Sliders, Keys, Drop, Bag }
 impl Icon { pub fn color(self) -> Color32 { let p = pal(); let c = match self { Icon::Note => p.col[0], Icon::Clock | Icon::Find | Icon::Folder => p.hot, Icon::Match | Icon::List | Icon::Plus | Icon::Import => p.col[1], _ => p.ink }; mix(p.panel, c, 0.85) } }
 pub fn glyph(ui: &Ui, i: Icon, c: Pos2, k: Color32) {
     let p = ui.painter(); let s = Stroke::new(1.4, k); let at = |x: f32, y: f32| c + vec2(x, y); let l = |v: &[(f32, f32)]| for w in v.windows(2) { p.line_segment([at(w[0].0, w[0].1), at(w[1].0, w[1].1)], s); }; let b = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(at(x, y), vec2(w, h));
@@ -116,6 +116,8 @@ pub fn glyph(ui: &Ui, i: Icon, c: Pos2, k: Color32) {
         Icon::Drop => { let mut v = vec![at(0.0, -7.0)]; v.extend((0..=12).map(|i| { let a = -0.35 + (PI + 0.7) * i as f32 / 12.0; at(a.cos() * 5.0, 2.0 + a.sin() * 5.0) })); p.add(Shape::closed_line(v, s)); }
         Icon::Bag => { p.rect_stroke(b(-6.0, -3.0, 12.0, 9.5), 1.5, s, StrokeKind::Middle); l(&[(-3.0, -3.0), (-3.0, -5.0), (-1.5, -6.8), (1.5, -6.8), (3.0, -5.0), (3.0, -3.0)]); }
         Icon::Phones => { let v: Vec<Pos2> = (0..=16).map(|i| { let a = PI + PI * i as f32 / 16.0; at(a.cos() * 6.0, a.sin() * 6.0 + 0.5) }).collect(); p.add(Shape::line(v, Stroke::new(1.6, k))); p.rect_filled(b(-7.2, 0.0, 3.6, 6.0), 1.2, k); p.rect_filled(b(3.6, 0.0, 3.6, 6.0), 1.2, k); }
+        // Matraz de laboratorio: aquí se prueba.
+        Icon::Flask => { l(&[(-2.0, -6.5), (-2.0, -1.5), (-6.0, 5.0), (-5.0, 6.5), (5.0, 6.5), (6.0, 5.0), (2.0, -1.5), (2.0, -6.5)]); l(&[(-3.6, -6.8), (3.6, -6.8)]); p.add(Shape::convex_polygon(vec![at(-3.6, 1.8), at(3.6, 1.8), at(5.2, 4.8), at(4.5, 5.8), at(-4.5, 5.8), at(-5.2, 4.8)], k, Stroke::NONE)); }
         Icon::Gear => { for i in 0..8 { let a = TAU * i as f32 / 8.0; p.line_segment([at(a.cos() * 4.6, a.sin() * 4.6), at(a.cos() * 7.0, a.sin() * 7.0)], Stroke::new(2.6, k)); } p.circle_stroke(c, 4.0, Stroke::new(2.2, k)); }
         Icon::Mobile => { p.rect_stroke(b(-4.0, -7.0, 8.0, 14.0), 1.8, s, StrokeKind::Middle); l(&[(-1.3, 4.6), (1.3, 4.6)]); }
         Icon::Calendar => { p.rect_stroke(b(-6.5, -5.0, 13.0, 11.5), 1.5, s, StrokeKind::Middle); l(&[(-6.5, -1.5), (6.5, -1.5)]); l(&[(-3.2, -7.0), (-3.2, -4.0)]); l(&[(3.2, -7.0), (3.2, -4.0)]); for x in [-3.2, 0.0, 3.2] { p.circle_filled(at(x, 2.3), 1.0, k); } }

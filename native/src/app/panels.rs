@@ -92,11 +92,29 @@ impl App {
     pub fn sandbox_off(&mut self) {
         let Some(t) = self.x.p.trial.take() else { return }; let last = [self.decks[0].ticket, self.decks[1].ticket]; self.decks = t.decks; for d in 0..2 { self.decks[d].ticket = last[d] + 1; self.decks[d].overview = None; self.sh.deck[d].playing.store(self.sh.live[d].playing.load(Relaxed), Relaxed); } (self.xf, self.master, self.padvol) = (t.xf, t.master, t.padvol); self.x.jog_end = [None; 2]; self.x.touched = [false; 2]; self.x.glide = [None; 2]; self.x.start = None; self.drop_fade(); self.send(Cmd::Sandbox(false)); self.send(Cmd::Cross(self.xf));
     }
-    /// Seguimiento de lo que oye el público mientras se ensaya.
-    pub fn live_strip(&mut self, ui: &mut Ui, q: Rect) {
-        let Some(t) = &self.x.p.trial else { return }; ui.painter().rect(q, 5.0, mix(pal().panel, pal().hot, 0.14), Stroke::new(1.0, pal().hot), StrokeKind::Inside); text(ui, pos2(q.left() + 12.0, q.center().y), Align2::LEFT_CENTER, "SANDBOX: ENSAYO EN AUDÍFONOS", bold(10.5), pal().hot, 220.0); let w = (q.width() - 380.0) / 2.0;
-        for d in 0..2 { let x = q.left() + 240.0 + d as f32 * w; let st = &self.sh.live[d]; let on = st.playing.load(Relaxed); let s = t.decks[d].track.as_ref().map_or("vacío".into(), |k| format!("{} · {} · −{}", if on { "suena" } else { "en pausa" }, k.title, clock((t.decks[d].n - st.pos.get()) / self.sr))); text(ui, pos2(x, q.center().y), Align2::LEFT_CENTER, ["A", "B"][d], bold(11.5), pal().col[d], 16.0); text(ui, pos2(x + 16.0, q.center().y), Align2::LEFT_CENTER, &s, font(10.5), if on { pal().ink } else { pal().dim }, w - 26.0); }
-        if button(ui, r(q.right() - 124.0, q.top() + 3.0, 120.0, q.height() - 6.0), "sal", "Salir de Sandbox", Some(pal().hot), "").clicked() { self.sandbox(); }
+    /// Mesita con lo que oye el público mientras se ensaya: la onda, dónde va en vivo y dónde va el ensayo.
+    pub fn sandbox_deck(&mut self, ui: &mut Ui, q: Rect) {
+        let Some(t) = &self.x.p.trial else { return }; let p = ui.painter().with_clip_rect(q.expand(1.0)); p.rect(q, 6.0, pal().panel, Stroke::new(1.5, pal().hot), StrokeKind::Inside);
+        let has = |d: usize, on: bool| t.decks[d].track.is_some() && (!on || self.sh.live[d].playing.load(Relaxed)); let mut l: Vec<usize> = (0..2).filter(|d| has(*d, true)).collect(); if l.is_empty() { l = (0..2).filter(|d| has(*d, false)).take(1).collect(); }
+        let a = Rect::from_min_max(q.min + vec2(5.0, 4.0), pos2(q.right() - 62.0, q.bottom() - 4.0)); let two = l.len() > 1; let h = if two { a.height() / 2.0 } else { a.height() };
+        for (i, d) in l.into_iter().enumerate() {
+            let k = &t.decks[d]; let row = r(a.left(), a.top() + i as f32 * h, a.width(), h - if two { 1.0 } else { 0.0 }); let live = self.sh.live[d].pos.get(); let name = k.track.as_ref().map_or("", |t| &t.title); let left = clock(((k.n - live) / self.sr).max(0.0));
+            let b = r(row.left(), row.top(), 18.0, row.height()); p.rect_filled(b, 3.0, pal().col[d]); text(ui, b.center(), Align2::CENTER_CENTER, ["A", "B"][d], bold(11.0), pal().well, 18.0);
+            let o = if two { Rect::from_min_max(pos2(b.right() + 96.0, row.top() + 1.0), row.max) } else { Rect::from_min_max(pos2(b.right() + 6.0, row.top() + 15.0), row.max) }; let y = if two { row.center().y } else { row.top() + 7.0 };
+            text(ui, pos2(b.right() + 6.0, y), Align2::LEFT_CENTER, name, bold(10.5), pal().ink, if two { 86.0 } else { o.width() - 96.0 }); if !two { text(ui, pos2(o.right(), y), Align2::RIGHT_CENTER, &format!("En vivo −{left}"), mono(10.0), pal().hot, 92.0); }
+            p.rect_filled(o, 2.0, pal().well); let at = |s: f64| o.left() + ((s / k.n.max(1.0)) as f32).clamp(0.0, 1.0) * o.width(); if let Some(w) = &k.wave { self.strip(&p, o, d, w); } p.rect_filled(Rect::from_min_max(o.min, pos2(at(live), o.bottom())), 0.0, pal().well.gamma_multiply(0.55));
+            // El ensayo solo se marca si sigue en la misma canción.
+            let mark = |x: f32, c: Color32, top: bool| { p.vline(x, o.y_range(), Stroke::new(5.0, pal().well)); p.vline(x, o.y_range(), Stroke::new(2.5, c)); let (y, s) = if top { (o.top(), 1.0) } else { (o.bottom(), -1.0) }; p.add(egui::Shape::convex_polygon(vec![pos2(x - 5.5, y), pos2(x + 5.5, y), pos2(x, y + 7.0 * s)], c, Stroke::NONE)); };
+            if self.decks[d].track.as_ref().map(|t| &t.path) == k.track.as_ref().map(|t| &t.path) { mark(at(self.pos(d)), pal().hot, false); } mark(at(live), Color32::WHITE, true);
+            ui.interact(o, id(("sandbox-onda", d)), Sense::hover()).on_hover_text(format!("{name}. Quedan {left}\nBlanco: lo que oye el público\nAmarillo: donde vas ensayando"));
+        }
+        if button(ui, r(q.right() - 57.0, q.top() + 6.0, 52.0, q.height() - 12.0), "sal", "Volver", Some(pal().hot), "Cierra el ensayo y vuelve a lo que está sonando, sin cortarlo").clicked() { self.sandbox(); }
+    }
+    /// Onda entera en pequeño. De una canción larga basta mirar unos puntos por columna.
+    fn strip(&self, p: &egui::Painter, o: Rect, d: usize, w: &Arc<hz404_core::analysis::Wave>) {
+        let top = super::wave::tops(w);
+        let (m, cols) = (w.lo.len(), o.width() as usize); if m == 0 || w.mi.len() != m || w.hi.len() != m { return; } let tones = self.tones(d);
+        for x in 0..cols { let (a, e) = (x * m / cols, ((x + 1) * m / cols).max(x * m / cols + 1).min(m)); let step = ((e - a) / 8).max(1); let mut v = [0.0f32; 3]; for i in (a..e).step_by(step) { for (z, b) in [&w.lo, &w.mi, &w.hi].into_iter().enumerate() { v[z] = v[z].max(b[i] as f32 / top[z]); } } let h = v[0].max(v[1]).max(v[2]).min(1.0) * o.height() * 0.48; let c = super::wave::blend(v, &tones, self.store.wave % 3); let x = o.left() + x as f32 + 0.5; p.vline(x, o.center().y - h..=o.center().y + h, Stroke::new(1.0, mix(pal().well, c, 0.6))); }
     }
 
     // ---- Panel lateral ----
