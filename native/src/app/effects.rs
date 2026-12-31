@@ -15,6 +15,14 @@ impl App {
     pub fn sound_combos(&self) -> Vec<(String, Vec<(FxKind, f32)>)> { COMBOS.iter().filter(|c| self.store.got.contains(&format!("sfx.{}", c.0))).map(|c| (c.0.to_string(), c.2.to_vec())).chain(self.store.own_fx.iter().filter(|o| o.sound).map(|o| (o.name.clone(), o.audio.clone()))).collect() }
     /// Pone una combinación en los tres huecos del plato.
     pub fn put_combo(&mut self, d: usize, l: &[(FxKind, f32)], on: bool) { for i in 0..3 { let mut f = self.slot(d, i); match l.get(i) { Some((k, a)) => (f.kind, f.amt, f.on) = (*k, *a, on), None => f.on = false } self.set_slot(d, i, f); } }
+    /// Botón para oír un efecto con un ritmo de muestra. Con una canción sonando no hace nada, para no colarse en la mezcla.
+    pub fn listen(&mut self, ui: &mut Ui, name: &'static str, l: &'static [(FxKind, f32)]) {
+        let busy = self.playing(0) || self.playing(1); let on = !busy && self.x.demo == Some(name) && self.sh.demo.load(Relaxed); let (q, x) = ui.allocate_exact_size(vec2(28.0, 26.0), if busy { Sense::hover() } else { Sense::click() }); let p = ui.painter(); let ink = if busy { mix(pal().panel, pal().dim, 0.45) } else if on { pal().well } else { pal().ink };
+        p.rect(q, 5.0, if on { pal().hot } else { mix(pal().panel, pal().ink, if x.hovered() && !busy { 0.18 } else { 0.08 }) }, Stroke::new(1.0, pal().line), StrokeKind::Inside); let c = q.center(); if on { p.rect_filled(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.0, ink); } else { p.add(Shape::convex_polygon(vec![c + vec2(-4.0, -5.5), c + vec2(6.0, 0.0), c + vec2(-4.0, 5.5)], ink, Stroke::NONE)); }
+        let x = x.on_hover_text(if busy { "Pausa la canción para escucharlo" } else if on { "Parar" } else { "Escuchar cómo suena" }); x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !busy, format!("Escuchar {name}")));
+        if on { ui.ctx().request_repaint_after(Duration::from_millis(100)); } if !x.clicked() { return; } if on { self.send(Cmd::Demo(None)); return; }
+        self.x.demo = Some(name); self.sh.demo.store(true, Relaxed); let (sh, sr, c) = (self.sh.clone(), self.sr as f32, ui.ctx().clone()); std::thread::spawn(move || { sh.send(Cmd::Demo(Some(Arc::new(crate::dsp::demo(l, sr))))); c.request_repaint(); });
+    }
     /// Un archivo con el cuerpo de un efecto en GLSL. Se prueba en la tarjeta gráfica antes de guardarlo.
     pub fn fx_file(&mut self, p: &Path) {
         let body = match std::fs::metadata(p).and_then(|m| if m.len() > 20_000 { Err(std::io::Error::other("es demasiado grande")) } else { std::fs::read_to_string(p) }) { Ok(b) => b, Err(e) => { self.status = format!("No se pudo leer el efecto: {e}"); return; } };

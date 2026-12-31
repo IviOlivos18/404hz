@@ -145,7 +145,7 @@ impl Midi {
             let c = match inp.connect(&port, "404 Hz", move |_, m, _| { let _ = tx.send((me.clone(), m.to_vec())); wake(); }, ()) { Ok(c) => c, Err(e) => { ev.push(Ev::Status(format!("{name}: {e}"))); continue; } };
             let out = lamp(&full, self.links.iter().filter(|l| l.full == full).count());
             if !twin && profile(&name).is_none() && self.saved.get(&name).is_none_or(|o| o.map.is_empty()) && let Some(o) = installed(&base) { let n = o.map.len(); self.install(&name, o); ev.push(Ev::Saved); log = Some(n); }
-            let known = profile(&name).is_some() || self.saved.get(&name).is_some_and(|o| o.map.len() > 8); if !twin { if !known { ev.push(Ev::New(name.clone())); } ev.push(Ev::Status(if let Some(n) = log { format!("{name} listo: {n} mandos, con el mapa de Mixxx de esta computadora") } else if known { format!("{name} conectado, perfil listo") } else { format!("{name} conectado. Abre Configuración › Controlador y usa el asistente") })); }
+            let known = profile(&name).is_some() || self.saved.get(&name).is_some_and(|o| o.map.len() > 8); if !twin { if !known { ev.push(Ev::New(name.clone())); } ev.push(Ev::Status(if let Some(n) = log { format!("{name} listo: {n} mandos, con el mapa de Mixxx de esta computadora") } else if known { format!("{name} conectado") } else { format!("{name} conectado. Abre Configuración › Controlador y usa el asistente") })); }
             let d = Dev::new(name.clone(), self.saved.get(&name)); if !twin { if d.studio { ev.push(Ev::Starts); } ev.push(Ev::Here(name)); } self.devs.push(d); self.links.push(Link { port: id, full, _in: c, out, tries: 0 });
         }
         // Si la salida de las luces no se pudo abrir, o falló, se insiste unas cuantas veces.

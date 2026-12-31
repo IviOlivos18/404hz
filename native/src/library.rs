@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "android"))]
 use std::collections::HashMap;
 use std::{collections::VecDeque, fs, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex, mpsc::{Receiver, Sender, channel}}, thread};
+#[cfg(not(target_os = "android"))]
+use crate::drives::reason;
+/// En el teléfono no hay discos que conectar.
+#[cfg(target_os = "android")]
+fn reason(_: &Path, e: String) -> String { e }
 
 #[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
@@ -143,7 +148,7 @@ fn stream(deck: usize, ticket: u64, track: Track, from: Source, sr: u32, tx: &Se
     // Si ya estaba en el plato, se queda con lo leído; si no llegó a abrir, se intenta de la otra manera.
     if let Err(e) = r && live.is_none() {
         let e = if whole { match read(&track, sr) { Ok((pcm, wave, grid, key)) => { let mut t = track; let n = pcm.len(); fill(&mut t, grid, key, n as f64 / q); let _ = tx.send(Event::Loaded(Box::new(Loaded { deck, ticket, track: t, pcm: Arc::new(pcm), wave: Arc::new(wave), guess: false }))); wake(); return; } Err(e) => e } } else { e };
-        let _ = tx.send(Event::Failed(deck, ticket, track.path.clone(), e)); wake();
+        let _ = tx.send(Event::Failed(deck, ticket, track.path.clone(), reason(&track.path, e))); wake();
     }
 }
 /// Mide una canción larga sin tenerla nunca entera en memoria.
@@ -178,7 +183,7 @@ impl Workers {
                 Ok((pcm, wave, grid, key)) => { let mut t = track.clone(); fill(&mut t, grid, key, pcm.l.len() as f64 / sr as f64); hit = Some((track.path.clone(), track.size, t, Arc::new(pcm), Arc::new(wave), grid)); }
                 // No se sabía cuánto duraba y ha resultado larga.
                 Err(e) if e == LONG => { if let Some((d, n)) = goal { let (t, w) = (tx.clone(), wake.clone()); thread::spawn(move || stream(d, n, track, Source::File, sr, &t, &*w)); } continue; }
-                Err(e) => { if let Some((d, n)) = goal { let _ = tx.send(Event::Failed(d, n, track.path.clone(), e)); wake(); } continue; }
+                Err(e) => { if let Some((d, n)) = goal { let _ = tx.send(Event::Failed(d, n, track.path.clone(), reason(&track.path, e))); wake(); } continue; }
             } }
             let c = hit.unwrap();
             if let Some((deck, ticket)) = goal { let mut t = track; c.5.put(&mut t); t.title = c.2.title.clone(); t.artist = c.2.artist.clone(); t.key = c.2.key.clone(); t.dur = c.2.dur; t.bad = false; let _ = tx.send(Event::Loaded(Box::new(Loaded { deck, ticket, track: t, pcm: c.3.clone(), wave: c.4.clone(), guess: false }))); wake(); }

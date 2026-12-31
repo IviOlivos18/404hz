@@ -6,8 +6,9 @@ use crate::{film::{self, Clip, Setup}, screen::{self, Gpu, Mood, SHOW, Side, Ste
 fn twin(k: FxKind) -> &'static str { match k { FxKind::Echo => "Estela", FxKind::Reverb => "Oleaje", FxKind::Flanger => "Color partido", FxKind::Gate => "Destello", FxKind::Phaser => "Giro de color", FxKind::Dist => "Señal rota", FxKind::Robot => "Mosaico" } }
 pub struct Video { gpu: Option<Result<Gpu, String>>, clips: [Option<(PathBuf, Clip)>; 2], pub out: Arc<std::sync::atomic::AtomicBool>, /// Platos con la imagen quitada a mano.
     hide: [bool; 2], ears: [screen::Ear; 2], /// Efecto recibido de un archivo, a la espera de probarlo en la tarjeta gráfica.
-    pub check: Option<(String, String)>, alone: bool, x: f32, k: f32, go: Option<(Instant, f32, f32)>, tick: Instant, born: Instant, setup: Option<Setup>, ready: Option<bool>, drawn: bool }
-impl Default for Video { fn default() -> Self { Self { gpu: None, clips: [None, None], out: Default::default(), hide: [false; 2], ears: Default::default(), check: None, alone: false, x: 0.5, k: 0.5, go: None, tick: Instant::now(), born: Instant::now(), setup: None, ready: None, drawn: false } } }
+    pub check: Option<(String, String)>, /// Efecto que se está probando en la Tienda.
+    pub peek: Option<&'static str>, alone: bool, x: f32, k: f32, go: Option<(Instant, f32, f32)>, tick: Instant, born: Instant, setup: Option<Setup>, ready: Option<bool>, drawn: bool }
+impl Default for Video { fn default() -> Self { Self { gpu: None, clips: [None, None], out: Default::default(), hide: [false; 2], ears: Default::default(), check: None, peek: None, alone: false, x: 0.5, k: 0.5, go: None, tick: Instant::now(), born: Instant::now(), setup: None, ready: None, drawn: false } } }
 fn window() -> egui::ViewportId { egui::ViewportId::from_hash_of("hz404-salida") }
 fn upright() -> Rect { Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0)) }
 
@@ -18,7 +19,8 @@ impl App {
     pub fn video_tick(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(r) = self.x.v.setup.as_ref().and_then(|s| s.result()) { self.x.v.setup = None; match r { Ok(()) => { self.x.v.ready = Some(true); self.status = "Complemento de vídeo instalado".into(); for t in self.files.iter_mut().chain(self.store.tracks.values_mut()) { if t.bad && library::is_extra(&t.path) { t.bad = false; } } self.x.rev += 1; self.x.want = Default::default(); } Err(e) => self.status = e } }
         if let Some((n, body)) = self.x.v.check.take() { let g = self.x.v.gpu.get_or_insert_with(|| Gpu::new(frame)); let r = match g { Ok(g) => g.test(&body), Err(e) => Err(e.clone()) }; match r { Ok(()) => { self.add_fx(library::OwnFx { name: n, glsl: body, ..Default::default() }); } Err(e) => { eprintln!("efecto {n}: {e}"); self.status = format!("«{n}» no es un efecto válido: {}", e.lines().next().unwrap_or("")); } } }
-        let out = self.x.v.out.load(Relaxed); if !out && self.x.p.mix != 1 && !(self.settings && matches!(self.x.tab, 5 | 9)) { self.x.v.clips = [None, None]; self.x.v.drawn = false; return; }
+        if self.settings && self.x.tab == 5 { self.shop_tick(ctx, frame); } else { self.x.v.peek = None; }
+        let out = self.x.v.out.load(Relaxed); if !out && self.x.p.mix != 1 && !(self.settings && self.x.tab == 9) { self.x.v.clips = [None, None]; self.x.v.drawn = false; return; }
         if self.x.v.ready.is_none() { self.x.v.ready = Some(film::works(&film::ffmpeg())); } if self.x.v.gpu.is_none() { let g = Gpu::new(frame); if let Err(e) = &g { eprintln!("vídeo: {e}"); } self.x.v.gpu = Some(g); }
         let now = Instant::now(); let dt = (now - self.x.v.tick).as_secs_f32().min(0.1); self.x.v.tick = now;
         for d in 0..2 {
@@ -35,6 +37,18 @@ impl App {
             Side { film, visual, fx, mood: Mood { spec: self.x.v.ears[d].bands, time, beat, level: self.sh.deck[d].level.get().clamp(0.0, 1.0) as f32, tint: [c.r(), c.g(), c.b()].map(|v| v as f32 / 255.0) } } });
         let fx: Steps = self.store.vfx.iter().filter_map(|f| f.0.as_ref().map(|e| self.steps(e, f.1))).flatten().collect(); let (trans, k) = (self.store.vtrans as usize, self.x.v.k); let mut fail = None; if let Some(Ok(g)) = &mut self.x.v.gpu { if let Err(e) = g.render(sides, trans, k, &fx) { eprintln!("vídeo: {e}"); fail = Some(e); } } self.x.v.drawn = fail.is_none(); if let Some(e) = fail { self.x.v.gpu = Some(Err(e)); }
         if out { self.video_window(ctx); } ctx.request_repaint_after(Duration::from_millis(if out || (0..2).any(|d| self.playing(d)) { 16 } else { 33 }));
+    }
+    /// Las imágenes de la Tienda: una foto de cada visual y, si se pide, un efecto de imagen en movimiento.
+    fn shop_tick(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let c = pal().col[0]; let tint = [c.r(), c.g(), c.b()].map(|v| v as f32 / 255.0); let v = &mut self.x.v; let time = v.born.elapsed().as_secs_f32() % 3600.0; let Ok(g) = v.gpu.get_or_insert_with(|| Gpu::new(frame)) else { return };
+        if g.shoot(frame, tint) { ctx.request_repaint(); } if let Some(n) = v.peek { if let Some(b) = screen::effect(n) && let Err(e) = g.try_on(frame, b, time, tint) { eprintln!("vídeo: {n}: {e}"); v.peek = None; self.status = format!("Esta tarjeta gráfica no puede mostrar {n}"); } ctx.request_repaint_after(Duration::from_millis(33)); }
+    }
+    /// Foto de un visual.
+    pub fn shot(&self, ui: &mut Ui, name: &str, w: f32) { let (q, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0), Sense::hover()); ui.painter().rect_filled(q, 4.0, Color32::BLACK); if let Some(t) = self.x.v.gpu.as_ref().and_then(|g| g.as_ref().ok()).and_then(|g| g.shot(name)) { ui.painter().image(t, q, upright(), Color32::WHITE); } ui.painter().rect_stroke(q, 4.0, Stroke::new(1.0, pal().line), StrokeKind::Outside); }
+    /// Antes y después de un efecto de imagen, debajo de su fila.
+    pub fn peek(&self, ui: &mut Ui, name: &str) {
+        if self.x.v.peek != Some(name) { return; } let ids = self.x.v.gpu.as_ref().and_then(|g| g.as_ref().ok()).and_then(|g| g.peeked()); let w = ((ui.available_width() - 14.0) / 2.0).min(300.0);
+        ui.horizontal(|ui| for (i, s) in ["Sin efecto", "Con el efecto"].iter().enumerate() { let (q, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 + 18.0), Sense::hover()); let b = r(q.left(), q.top(), w, w * 9.0 / 16.0); ui.painter().rect_filled(b, 4.0, Color32::BLACK); if let Some(t) = ids { ui.painter().image(t[i], b, upright(), Color32::WHITE); } text(ui, pos2(b.center().x, b.bottom() + 10.0), Align2::CENTER_CENTER, s, font(10.5), pal().dim, w); }); ui.add_space(6.0);
     }
     /// Pasos de un efecto por su nombre: de la app, combinado o de un archivo.
     fn steps(&self, name: &str, amt: f32) -> Steps {
@@ -100,5 +114,5 @@ impl App {
         let y = a.bottom() - 26.0; let h = (a.width() - g) / 2.0; let twin = !self.store.no_twin; if button(ui, r(a.left(), y, h, 26.0), "vtwin", "Efectos unidos", twin.then_some(pal().hot), "Cada efecto de sonido pone su efecto en el vídeo de ese plato").clicked() { self.store.no_twin = twin; self.touch(); }
         let on = self.x.v.out.load(Relaxed); if button(ui, r(a.right() - h, y, h, 26.0), "vout", if on { "Cerrar ventana" } else { "Ventana aparte" }, on.then_some(pal().col[1]), "Abre solo el vídeo que se está reproduciendo en otra ventana, para otra pantalla o el proyector").clicked() { self.x.v.out.store(!on, Relaxed); }
     }
-    pub fn video_debug(&self) -> serde_json::Value { let v = &self.x.v; let frame: Vec<_> = v.clips.iter().map(|c| c.as_ref().and_then(|c| c.1.picture()).map(|p| p.0)).collect(); let fx: Vec<_> = self.store.vfx.iter().map(|f| f.0.clone()).collect(); serde_json::json!({ "drawn": v.drawn, "hide": v.hide, "visual": self.store.visual, "warm": v.gpu.as_ref().and_then(|g| g.as_ref().ok()).map(|g| (g.warmed(), g.bad.len())), "gpu": v.gpu.as_ref().map(|g| g.is_ok()), "k": v.k, "out": v.out.load(Relaxed), "ready": v.ready, "frame": frame, "fx": fx, "part": v.setup.as_ref().map(|s| s.part.load(Relaxed)) }) }
+    pub fn video_debug(&self) -> serde_json::Value { let v = &self.x.v; let frame: Vec<_> = v.clips.iter().map(|c| c.as_ref().and_then(|c| c.1.picture()).map(|p| p.0)).collect(); let fx: Vec<_> = self.store.vfx.iter().map(|f| f.0.clone()).collect(); serde_json::json!({ "drawn": v.drawn, "shots": SHOW.iter().filter(|m| v.gpu.as_ref().and_then(|g| g.as_ref().ok()).is_some_and(|g| g.shot(m.0).is_some())).count(), "peek": v.peek, "demo": self.sh.demo.load(Relaxed), "hide": v.hide, "visual": self.store.visual, "warm": v.gpu.as_ref().and_then(|g| g.as_ref().ok()).map(|g| (g.warmed(), g.bad.len())), "gpu": v.gpu.as_ref().map(|g| g.is_ok()), "k": v.k, "out": v.out.load(Relaxed), "ready": v.ready, "frame": frame, "fx": fx, "part": v.setup.as_ref().map(|s| s.part.load(Relaxed)) }) }
 }

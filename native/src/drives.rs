@@ -9,6 +9,13 @@ pub enum News { /// Los que hay ahora, cada vez que cambian.
     Away(HashSet<PathBuf>) }
 /// Las de la carpeta personal no dependen de ningún disco.
 pub fn outside(p: &Path) -> bool { !dirs::home_dir().is_some_and(|h| p.starts_with(h)) }
+/// La raíz del disco donde está algo que no es de la carpeta personal: su letra, o su carpeta en /media, /run/media, /mnt o /Volumes.
+pub fn disk(p: &Path) -> Option<PathBuf> {
+    if !outside(p) { return None; } #[cfg(windows)] { p.ancestors().last().filter(|r| r.is_absolute()).map(Path::to_path_buf) }
+    #[cfg(not(windows))] { let n = [("/run/media", 5), ("/media", 4), ("/mnt", 3), ("/Volumes", 3)].iter().find(|(r, _)| p.starts_with(r))?.1; let v: PathBuf = p.components().take(n).collect(); (v.components().count() == n && v != p).then_some(v) }
+}
+/// Por qué no abrió, dicho para quien está tocando.
+pub fn reason(p: &Path, e: String) -> String { if p.is_file() { e } else if outside(p) { "su disco no está conectado".into() } else { "el archivo ya no está en su carpeta".into() } }
 fn away(l: &Mutex<Vec<PathBuf>>) -> HashSet<PathBuf> { let l = l.lock().unwrap_or_else(|e| e.into_inner()).clone(); l.into_iter().filter(|p| outside(p) && !p.is_dir()).collect() }
 
 /// Mira en otro hilo, para que un disco lento no pare la ventana. Solo avisa si algo cambia.
@@ -26,6 +33,10 @@ pub fn watch(chosen: Arc<Mutex<Vec<PathBuf>>>, wake: impl Fn() + Send + 'static)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")] #[test] fn cada_cancion_sabe_su_disco() {
+        let d = |p: &str| disk(Path::new(p)); assert_eq!(d("/run/media/yo/MI DISCO/musica/a.mp3"), Some("/run/media/yo/MI DISCO".into())); assert_eq!(d("/mnt/x/a.mp3"), Some("/mnt/x".into())); assert_eq!(d("/opt/a.mp3"), None); assert_eq!(disk(&dirs::home_dir().unwrap().join("a.mp3")), None);
+        assert_eq!(reason(Path::new("/run/media/yo/no-hay/a.mp3"), "x".into()), "su disco no está conectado");
+    }
     #[test] fn una_carpeta_fijada_solo_esta_con_su_disco() {
         let d = std::env::temp_dir().join(format!("hz404-disco-{}", std::process::id())); let home = dirs::home_dir().unwrap().join("no-existe-404hz"); let l = Mutex::new(vec![d.clone(), home]);
         assert_eq!(away(&l), HashSet::from([d.clone()])); std::fs::create_dir(&d).unwrap(); assert!(away(&l).is_empty()); std::fs::remove_dir(&d).unwrap(); assert_eq!(away(&l).len(), 1);

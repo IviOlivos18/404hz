@@ -170,6 +170,16 @@ impl Fx {
     }
 }
 
+/// Ritmo corto con acordes, pasado por una cadena de efectos: para oírlos antes de usarlos.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub fn demo(l: &[(FxKind, f32)], sr: f32) -> Pcm {
+    let beat = 0.5f32; let n = (sr * 6.0) as usize; let mut x = vec![0.0f32; n]; let mut put = |s: Vec<f32>, at: f32, g: f32| for (o, v) in x[((at * beat * sr) as usize).min(n)..].iter_mut().zip(s) { *o += v * g; };
+    for b in 0..8 { let b = b as f32; put(pad(0, sr), b, 0.55); if b as usize % 2 == 1 { put(pad(1, sr), b, 0.4); } put(pad(3, sr), b + 0.5, 0.14); }
+    for (b, c) in [(0.0, [220.0, 261.6, 329.6]), (1.5, [220.0, 261.6, 329.6]), (3.0, [174.6, 220.0, 261.6]), (4.0, [196.0, 246.9, 293.7]), (5.5, [196.0, 246.9, 293.7]), (7.0, [164.8, 207.7, 246.9])] { let s = (0..(sr * 0.45) as usize).map(|i| { let t = i as f32 / sr; c.iter().map(|f| (1..6).map(|h| (TAU * f * h as f32 * t).sin() / h as f32).sum::<f32>()).sum::<f32>() * (-t * 7.0).exp() * (t * 400.0).min(1.0) }).collect(); put(s, b, 0.09); }
+    let mut fx: Vec<Fx> = l.iter().map(|(kind, amt)| { let mut f = Fx::new(sr); f.set = FxSet { kind: *kind, amt: *amt, on: true, beats: 0.5 }; f }).collect(); let (mut a, mut b) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    for (i, v) in x.iter().enumerate() { if i % 32 == 0 { for f in &mut fx { f.tick(beat, (i as f32 / sr / beat) as f64); } } let mut s = [*v; 2]; for f in &mut fx { s = f.run(s); } let g = ((n - i) as f32 / (sr * 0.5)).min(1.0); a.push(s[0] * g); b.push(s[1] * g); }
+    let top = a.iter().chain(&b).fold(0.01f32, |t, x| t.max(x.abs())); let g = 0.7 / top; for v in a.iter_mut().chain(&mut b) { *v *= g; } Pcm { l: a, r: b, far: None }
+}
 /// Limitador del master: umbral −3 dB, relación 20:1, y tope duro por si acaso.
 pub struct Limiter { env: f32, up: f32, down: f32 }
 impl Limiter {

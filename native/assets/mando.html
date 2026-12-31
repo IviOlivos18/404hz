@@ -104,7 +104,9 @@ const bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 new ResizeObserver(() => { dpr = Math.min(2, devicePixelRatio || 1); cv.width = Math.round(cv.clientWidth * dpr); cv.height = Math.round(cv.clientHeight * dpr); for (const n of N) D[n].tiles.clear(); NX.tiles.clear(); dirty = true; }).observe(cv);
 function tile(d, i, w, h, tones) {
   let c = d.tiles.get(i); if (c) return c; if (d.tiles.size > 12) d.tiles.delete(d.tiles.keys().next().value); c = document.createElement('canvas'); c.width = Math.ceil(w * TILE); c.height = h; const x = c.getContext('2d'), v = d.wave;
-  for (const [l, k, t] of [[v.lo, 0.78, 0], [v.mi, 0.56, 1], [v.hi, 0.39, 2]].slice(0, S.style === 2 ? 1 : 3)) { x.fillStyle = tones[t]; x.beginPath(); for (let j = 0; j < TILE; j++) { const m = (l[i * TILE + j] || 0) / 255 * k * h; if (m > 0.5) x.rect(j * w, (h - m) / 2, w + 0.5, m); } x.fill(); }
+  // Una sola forma: la altura es lo más fuerte y el color, la suma de lo que suena.
+  const B = [v.lo, v.mi, v.hi], top = v.top ||= B.map((l) => { const n = new Uint32Array(256); for (const q of l) n[q]++; let left = 0; for (let q = 9; q < 256; q++) left += n[q]; left = left / 12; let q = 255; while (q > 24 && left >= n[q]) left -= n[q--]; return q; }), T = tones.map((t) => [1, 3, 5].map((q) => parseInt(t.slice(q, q + 2), 16)));
+  for (let j = 0; j < TILE; j++) { const p = i * TILE + j, a = Math.max(B[0][p] || 0, (B[1][p] || 0) * 0.9, (B[2][p] || 0) * 0.8), m = a / 255 * 0.86 * h; if (m <= 0.5) continue; const q = B.map((l, z) => l[p] / top[z]), hi = Math.max(...q), k = q.map((z) => (z / hi) ** 5), sum = S.style === 1 ? 1 : k[0] + k[1] + k[2]; x.fillStyle = `rgb(${[0, 1, 2].map((c) => Math.min(255, Math.round((T[0][c] * k[0] + T[1][c] * k[1] + T[2][c] * k[2]) / sum)))})`; x.fillRect(j * w, (h - m) / 2, w + 0.5, m); }
   d.tiles.set(i, c); return c;
 }
 const NX = { wave: null, tiles: new Map(), k: 1 }; // la que entra en el mismo plato

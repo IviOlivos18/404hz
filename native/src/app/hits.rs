@@ -3,7 +3,7 @@ use super::*;
 use hz404_core::analysis::Wave;
 pub type Hits = Arc<[Vec<u32>; 3]>;
 /// Nombre, qué se oye ahí y color de fábrica de cada banda.
-pub const BANDS: [(&str, &str, [u8; 3]); 3] = [("Graves", "Bombo y bajo", [0xff, 0x5f, 0x57]), ("Medios", "Voz, caja y melodía", [0xff, 0xc8, 0x4a]), ("Agudos", "Platillos y brillo", [0x6c, 0xd4, 0xff])];
+pub const BANDS: [(&str, &str, [u8; 3]); 3] = [("Graves", "Bombo y bajo", [0xff, 0x2a, 0x3c]), ("Medios", "Voz, caja y melodía", [0x2c, 0xf0, 0x5a]), ("Agudos", "Platillos y brillo", [0x4a, 0x6c, 0xff])];
 
 /// Un golpe es una subida brusca que destaca sobre lo que hay en el medio segundo de alrededor.
 fn band(v: &[u8]) -> Vec<u32> {

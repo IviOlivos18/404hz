@@ -172,12 +172,12 @@ impl App {
         json!({ "note": note, "rows": rows, "net": net, "busy": self.x.yt.busy, "more": self.x.yt.more, "more_busy": self.x.yt.more_busy }).to_string()
     }
     /// Carpetas de arriba del todo: fijadas, propias y las del equipo.
-    fn phone_roots(&self) -> Vec<(String, PathBuf)> { let mut v: Vec<(String, PathBuf)> = vec![]; let named = |p: &PathBuf| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p.clone()); for (n, p) in self.store.pins.iter().chain(&self.store.roots).filter(|p| !self.x.away.contains(*p)).map(named).chain(self.roots.iter().cloned()) { if p.parent().is_some() && !v.iter().any(|x| x.1 == p) { v.push((n, p)); } } v }
+    fn phone_roots(&self) -> Vec<(String, PathBuf)> { let mut v: Vec<(String, PathBuf)> = vec![]; let named = |p: &PathBuf| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p.clone()); for (n, p) in self.store.pins.iter().chain(&self.store.roots).filter(|p| !self.gone(p)).map(named).chain(self.roots.iter().cloned()) { if p.parent().is_some() && !v.iter().any(|x| x.1 == p) { v.push((n, p)); } } v }
     /// Una página de canciones para el teléfono: `*` es toda la música, vacío las carpetas de arriba y lo demás una carpeta. Se prepara en otro hilo.
     fn phone_list(&self, p: &mut Phone, m: &Value, ctx: &egui::Context) {
         let at = m["id"].as_str().unwrap_or("").to_string(); let q = m["q"].as_str().unwrap_or("").chars().take(200).collect::<String>(); let from = m["from"].as_u64().unwrap_or(0) as usize; let many = m["many"].as_u64().unwrap_or(80).clamp(1, 400) as usize; let k = m["k"].clone(); /* Toda la carpeta a Automix. */ let every = m["every"] == true; let roots = self.phone_roots();
         if at.is_empty() { p.push("list", json!({ "k": k, "at": "", "from": 0, "total": 0, "dirs": roots.iter().map(|(n, p)| json!([n, p.to_string_lossy()])).collect::<Vec<_>>(), "songs": [] }).to_string()); return; }
-        let all = at == "*"; let sig = self.phone_sig(); if all && p.book.0 != Some(sig) { let mut seen = HashSet::new(); let mut l: Vec<Track> = self.store.tracks.values().chain(&self.files).filter(|t| !t.bad && seen.insert(&t.path)).cloned().collect(); l.sort_by_cached_key(|t| t.title.to_lowercase()); p.book = (Some(sig), Arc::new(l)); }
+        let all = at == "*"; let sig = self.phone_sig(); if all && p.book.0 != Some(sig) { let mut seen = HashSet::new(); let mut l: Vec<Track> = self.store.tracks.values().chain(&self.files).filter(|t| !t.bad && !self.gone(&t.path) && seen.insert(&t.path)).cloned().collect(); l.sort_by_cached_key(|t| t.title.to_lowercase()); p.book = (Some(sig), Arc::new(l)); }
         let known: HashMap<PathBuf, Track> = if all { HashMap::new() } else { self.store.tracks.iter().filter(|(p, _)| p.parent().is_some_and(|d| d == Path::new(&at))).map(|(p, t)| (p.clone(), t.clone())).collect() }; let (tx, c, book, shelf) = (p.late.0.clone(), ctx.clone(), p.book.1.clone(), p.shelf.clone());
         std::thread::spawn(move || {
             let l: Vec<PathBuf> = roots.into_iter().map(|r| r.1).collect(); let mut dirs = vec![]; let songs = if all { book } else {
@@ -191,7 +191,9 @@ impl App {
     }
     /// Una canción pedida por el teléfono: de la biblioteca o de una carpeta que puede ver.
     fn phone_song(&self, id: &str) -> Option<Track> { self.known(Path::new(id)).or_else(|| { let l: Vec<PathBuf> = self.phone_roots().into_iter().map(|r| r.1).collect(); let q = PathBuf::from(id); (library::is_audio(&q) && q.is_file() && inside(&q, &l).is_some()).then(|| library::track(&q)) }) }
-    fn phone_sig(&self) -> (u64, usize, usize) { (self.x.heard, self.files.len(), self.store.tracks.len()) }
+    fn phone_sig(&self) -> (u64, usize, usize) { (self.x.heard + (self.x.moved << 32), self.files.len(), self.store.tracks.len()) }
+    /// Un aviso corto en el teléfono, si hay alguno.
+    pub fn phone_say(&self, t: &str) { if let Some(p) = &self.x.phone { p.push("msg", json!(t).to_string()); } }
     /// ¿Hay internet en la computadora? Solo hace falta para YouTube.
     fn phone_net(&self, p: &Phone, ctx: &egui::Context) { let (tx, c) = (p.late.0.clone(), ctx.clone()); std::thread::spawn(move || { let _ = tx.send(("net", json!(crate::youtube::online()))); c.request_repaint(); }); }
     pub fn phone_tick(&mut self, ctx: &egui::Context) {

@@ -4,7 +4,7 @@ use crate::mixer::Blend;
 /// Número de plato con el que se pide abrir la que sigue.
 pub const NEXT: usize = 2;
 #[derive(Default)]
-pub struct Solo { pub one: Option<One>, pub deck: Option<usize>, turn: [u64; 2], n: u64, bad: std::collections::HashSet<PathBuf>, look: Option<Instant> }
+pub struct Solo { pub one: Option<One>, pub deck: Option<usize>, turn: [u64; 2], n: u64, pub bad: std::collections::HashSet<PathBuf>, look: Option<Instant> }
 /// La que sigue: en qué plato entra, su audio y su onda, y dónde se mezclan.
 pub struct One { pub d: usize, path: PathBuf, pub k: Deck, pub plan: Option<Blend>, /// Ya empezó a entrar: la cola no la cambia.
     pub live: bool, quick: bool, guess: bool, sig: Option<[f64; 5]>, ticket: u64 }
@@ -40,7 +40,7 @@ impl App {
     pub fn solo_loaded(&mut self, l: library::Loaded) {
         let sr = self.sr; let Some(o) = self.x.solo.one.as_mut().filter(|o| o.k.ticket == l.ticket) else { return }; let k = &mut o.k; (k.loading, k.n, k.hits, k.seen, k.cue) = (false, l.pcm.len() as f64, hits::find(&l.wave), Arc::as_ptr(&l.wave) as usize, l.track.first * sr); (k.wave, k._pcm, k.track) = (Some(l.wave), Some(l.pcm), Some(l.track)); o.guess = l.guess;
     }
-    pub fn solo_failed(&mut self, n: u64, p: PathBuf, e: String) { if self.x.solo.one.as_ref().is_some_and(|o| o.k.ticket == n) { self.solo_drop(); self.status = format!("Automix salta {}: {e}", p.file_name().unwrap_or_default().to_string_lossy()); self.store.queue.retain(|q| *q != p); self.x.solo.bad.insert(p); self.touch(); } }
+    pub fn solo_failed(&mut self, n: u64, p: PathBuf, e: String) { if self.x.solo.one.as_ref().is_some_and(|o| o.k.ticket == n) { self.solo_drop(); self.status = format!("Automix salta {}: {e}", p.file_name().unwrap_or_default().to_string_lossy()); /* Con su disco quitado sigue en la cola: entra cuando vuelva. */ if p.is_file() || !crate::drives::outside(&p) { self.store.queue.retain(|q| *q != p); } self.x.solo.bad.insert(p); self.touch(); } }
     /// Más de una canción larga que se lee mientras espera su turno.
     pub fn solo_more(&mut self, f: &Arc<hz404_core::far::Far>, m: &library::More) {
         let sr = self.sr; let Some(o) = self.x.solo.one.as_mut().filter(|o| o.k._pcm.as_ref().and_then(|p| p.far.as_ref()).is_some_and(|x| Arc::ptr_eq(x, f))) else { return }; let k = &mut o.k; k.n = f.len() as f64;
@@ -51,7 +51,7 @@ impl App {
         let Some(o) = &self.x.solo.one else { return }; let d = o.d; let p = self.pos(d); let entering = o.plan.is_some_and(|b| b.holds(p) || b.closing(p, self.sr)); if o.ticket != self.decks[d].ticket || (!self.x.auto.on || !self.solo()) && !entering { self.solo_drop(); }
     }
     fn solo_next(&self, d: usize) -> Option<Track> {
-        let bad = &self.x.solo.bad; if self.x.auto.queue { return self.store.queue.iter().filter(|p| !bad.contains(*p)).find_map(|p| self.known(p)); }
+        let bad = &self.x.solo.bad; if self.x.auto.queue { return self.store.queue.iter().filter(|p| !bad.contains(*p) && !self.gone(p)).find_map(|p| self.known(p)); }
         let v = self.visible(); let cur = self.decks[d].track.as_ref().map(|t| &t.path); let i = v.iter().position(|t| Some(&t.path) == cur).map_or(0, |i| i + 1); (0..v.len()).map(|j| &v[(i + j) % v.len()]).find(|t| !t.bad && !bad.contains(&t.path)).cloned()
     }
     pub fn solo_tick(&mut self, d: usize) {

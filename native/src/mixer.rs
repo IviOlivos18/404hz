@@ -28,7 +28,9 @@ pub enum Cmd {
     Match(usize), KeyLock(usize, bool), Nudge(usize, f64), /// Como el empujón, pero cuenta todo lo que se pide: para cuadrar a mano con el ratón.
     Slide(usize, f64), Hold(usize, f64), Trim(usize, f32), Eq(usize, usize, f32), Filter(usize, f32), Vol(usize, f32), Pfl(usize, bool), Fx(usize, FxSet),
     Cross(f32), Master(f32), CueMix(f32), CueVol(f32), PadVol(f32), Pad(usize), /// Sonido propio para un pad, o `None` para volver al suyo.
-    PadSet(usize, Option<Arc<Pcm>>), StopPads,
+    PadSet(usize, Option<Arc<Pcm>>), StopPads, /// Muestra de un efecto, o `None` para callarla. Se calla sola en cuanto suena un plato.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    Demo(Option<Arc<Pcm>>),
     /// Efecto en el master, corte del crossfader, silencio al ir atrás, copiar un plato en el otro y ensayo aparte.
     FxSlot(usize, usize, FxSet), Roll(usize, Option<(f64, f64)>), MasterFx(FxSet), Cut(bool), MuteBack(usize, bool), Double(usize), Sandbox(bool),
 }
@@ -40,9 +42,10 @@ impl F { pub fn get(&self) -> f64 { f64::from_bits(self.0.load(Relaxed)) } pub f
 pub struct DeckState { pub pos: F, pub at: F, pub v: F, pub rate: F, pub level: F, pub loop_s: F, pub loop_e: F, pub playing: AtomicBool, pub synced: AtomicBool, /// Cuántas veces la canción que entraba se quedó con el plato.
     pub turn: AtomicU64 }
 /// Lo que la interfaz puede leer sin parar el sonido.
-pub struct Shared { pub deck: [DeckState; 2], pub live: [DeckState; 2], pub level: F, pub load: F, pub epoch: Instant, pub cmds: ArrayQueue<Cmd>, pub trash: ArrayQueue<Arc<Pcm>>, pub rec: ArrayQueue<S>, pub recording: AtomicBool, pub lost: AtomicBool }
+pub struct Shared { pub deck: [DeckState; 2], pub live: [DeckState; 2], pub level: F, pub load: F, pub epoch: Instant, pub cmds: ArrayQueue<Cmd>, pub trash: ArrayQueue<Arc<Pcm>>, pub rec: ArrayQueue<S>, /// Suena la muestra de un efecto.
+    pub demo: AtomicBool, pub recording: AtomicBool, pub lost: AtomicBool }
 impl Shared {
-    pub fn new() -> Arc<Self> { Arc::new(Self { deck: Default::default(), live: Default::default(), level: F::default(), load: F::default(), epoch: Instant::now(), cmds: ArrayQueue::new(1024), trash: ArrayQueue::new(64), rec: ArrayQueue::new(1 << 18), recording: false.into(), lost: false.into() }) }
+    pub fn new() -> Arc<Self> { Arc::new(Self { deck: Default::default(), live: Default::default(), level: F::default(), load: F::default(), epoch: Instant::now(), cmds: ArrayQueue::new(1024), trash: ArrayQueue::new(64), rec: ArrayQueue::new(1 << 18), recording: false.into(), demo: false.into(), lost: false.into() }) }
     pub fn send(&self, c: Cmd) { if self.cmds.push(c).is_err() { eprintln!("la cola de órdenes está llena"); } }
     /// Posición estimada ahora mismo, entre dos bloques de audio.
     pub fn pos(&self, d: usize, sr: f64) -> f64 { let s = &self.deck[d]; let dt = (self.epoch.elapsed().as_secs_f64() - s.at.get()).clamp(0.0, 0.05); (s.pos.get() + dt * s.v.get() * sr).max(0.0) }
@@ -92,7 +95,7 @@ impl Channel {
 struct Voice { pad: usize, at: usize, trial: bool }
 
 /// `ch` son los platos que se manejan. En Sandbox son los de ensayo y los del público pasan a `live`.
-pub struct Mixer { live: [Channel; 2], sandbox: bool, t_master: Smooth, t_pad: Smooth, solo: Smooth, mfx: Fx, cut: bool, cross: f32, pub sr: f64, sh: Arc<Shared>, ch: [Channel; 2], master: Smooth, limit: Limiter, cue_a: Smooth, cue_b: Smooth, cue_vol: Smooth, pads: Vec<Vec<f32>>, own: [Option<Arc<Pcm>>; crate::dsp::LAST * 8], voices: Vec<Voice>, pad_vol: Smooth, since: usize, peak: f32, /// Cada plato por separado, antes de su fader: para un mezclador externo.
+pub struct Mixer { live: [Channel; 2], sandbox: bool, t_master: Smooth, t_pad: Smooth, solo: Smooth, mfx: Fx, cut: bool, cross: f32, pub sr: f64, sh: Arc<Shared>, ch: [Channel; 2], master: Smooth, limit: Limiter, cue_a: Smooth, cue_b: Smooth, cue_vol: Smooth, pads: Vec<Vec<f32>>, own: [Option<Arc<Pcm>>; crate::dsp::LAST * 8], voices: Vec<Voice>, demo: Option<(Arc<Pcm>, usize)>, pad_vol: Smooth, since: usize, peak: f32, /// Cada plato por separado, antes de su fader: para un mezclador externo.
     pub tap: [Vec<S>; 2] }
 const STEP: usize = 32;
 /// Cada cuántas muestras se ajusta la velocidad, y cuánto puede cambiarla el plato: un 4 % apenas se nota.
@@ -100,7 +103,7 @@ const EVERY: usize = 768; const NUDGE: f64 = 0.04;
 impl Mixer {
     pub fn new(sr: f64, sh: Arc<Shared>) -> Self {
         let s = sr as f32; let g = |v| Smooth::new(v, s, 0.012);
-        Self { live: [Channel::new(s), Channel::new(s)], sandbox: false, t_master: g(1.0), t_pad: g(0.7), solo: g(0.0), mfx: Fx::new(s), cut: false, cross: 0.5, sr, sh, ch: [Channel::new(s), Channel::new(s)], master: g(1.0), limit: Limiter::new(s), cue_a: g(1.0), cue_b: g(0.0), cue_vol: g(0.8), pads: (0..56).map(|i| pad(i, s)).collect(), own: [const { None }; crate::dsp::LAST * 8], voices: Vec::with_capacity(32), pad_vol: g(0.7), since: 0, peak: 0.0, tap: [vec![[0.0; 2]; 1024], vec![[0.0; 2]; 1024]] }
+        Self { live: [Channel::new(s), Channel::new(s)], sandbox: false, t_master: g(1.0), t_pad: g(0.7), solo: g(0.0), mfx: Fx::new(s), cut: false, cross: 0.5, sr, sh, ch: [Channel::new(s), Channel::new(s)], master: g(1.0), limit: Limiter::new(s), cue_a: g(1.0), cue_b: g(0.0), cue_vol: g(0.8), pads: (0..56).map(|i| pad(i, s)).collect(), own: [const { None }; crate::dsp::LAST * 8], voices: Vec::with_capacity(32), demo: None, pad_vol: g(0.7), since: 0, peak: 0.0, tap: [vec![[0.0; 2]; 1024], vec![[0.0; 2]; 1024]] }
     }
     fn command(&mut self, c: Cmd) {
         let sr = self.sr;
@@ -144,6 +147,7 @@ impl Mixer {
             Cmd::PadVol(v) => if self.sandbox { &mut self.t_pad } else { &mut self.pad_vol }.to = v.powf(1.6) * 1.5,
             Cmd::Pad(i) => { if self.voices.len() == 32 { self.voices.remove(0); } self.voices.push(Voice { pad: i, at: 0, trial: self.sandbox }); }
             Cmd::PadSet(i, p) => if i < self.own.len() { self.voices.retain(|v| v.pad != i); if let Some(old) = std::mem::replace(&mut self.own[i], p) { let _ = self.sh.trash.push(old); } }
+            Cmd::Demo(p) => { if let Some((old, _)) = std::mem::replace(&mut self.demo, p.map(|p| (p, 0))) { let _ = self.sh.trash.push(old); } self.sh.demo.store(self.demo.is_some(), Relaxed); }
             Cmd::StopPads => { let t = self.sandbox; self.voices.retain(|v| v.trial != t); }
         }
     }
@@ -188,12 +192,13 @@ impl Mixer {
             if test { Self::render(&mut self.live, self.sr, o, q, Some((&mut self.tap, k * STEP))); Self::render(&mut self.ch, self.sr, &mut t[..n], &mut tq[..n], None); self.solo.to = self.ch.iter().any(|c| c.pfl.to > 0.0) as u8 as f32; } else { Self::render(&mut self.ch, self.sr, o, q, Some((&mut self.tap, k * STEP))); }
             let air = if test { &self.live } else { &self.ch }; let c = &air[(!air[0].p.playing && air[1].p.playing) as usize]; let (secs, ph) = ((60.0 / (c.bpm * c.rate()).max(1.0)) as f32, c.beat_pos(self.sr)); self.mfx.tick(secs, ph);
             for i in 0..n {
-                let (mut x, mut z) = ([0.0f32; 2], [0.0f32; 2]); for v in &mut self.voices { let s = match self.own.get(v.pad) { Some(Some(p)) => [p.l.get(v.at).copied().unwrap_or(0.0) * 0.8, p.r.get(v.at).copied().unwrap_or(0.0) * 0.8], _ => [self.pads.get(v.pad).and_then(|p| p.get(v.at)).copied().unwrap_or(0.0); 2] }; let to = if v.trial { &mut z } else { &mut x }; to[0] += s[0]; to[1] += s[1]; v.at += 1; } let g = self.pad_vol.next(); x = [x[0] * g, x[1] * g];
+                let (mut x, mut z) = ([0.0f32; 2], [0.0f32; 2]); for v in &mut self.voices { let s = match self.own.get(v.pad) { Some(Some(p)) => [p.l.get(v.at).copied().unwrap_or(0.0) * 0.8, p.r.get(v.at).copied().unwrap_or(0.0) * 0.8], _ => [self.pads.get(v.pad).and_then(|p| p.get(v.at)).copied().unwrap_or(0.0); 2] }; let to = if v.trial { &mut z } else { &mut x }; to[0] += s[0]; to[1] += s[1]; v.at += 1; } let g = self.pad_vol.next(); x = [x[0] * g, x[1] * g]; if let Some((p, at)) = &mut self.demo { x[0] += p.l.get(*at).copied().unwrap_or(0.0); x[1] += p.r.get(*at).copied().unwrap_or(0.0); *at += 1; }
                 let m = self.master.next(); let w = self.mfx.run([o[i][0] + x[0], o[i][1] + x[1]]); let y = self.limit.run([w[0] * m, w[1] * m]); o[i] = y; self.peak = self.peak.max(y[0].abs()).max(y[1].abs());
                 let (a, b, g) = (self.cue_a.next(), self.cue_b.next(), self.cue_vol.next());
                 if test { let (m, p, s) = (self.t_master.next(), self.t_pad.next(), self.solo.next()); for k in 0..2 { let y = (t[i][k] + z[k] * p) * m; q[i][k] = (((tq[i][k] * a + y * b) * s + y * (1.0 - s)) * g).clamp(-1.0, 1.0); } } else { for k in 0..2 { q[i][k] = ((q[i][k] * a + y[k] * b) * g).clamp(-1.0, 1.0); } }
                 if rec && self.sh.rec.push(y).is_err() { self.sh.lost.store(true, Relaxed); }
             }
+            if self.demo.as_ref().is_some_and(|(p, at)| *at >= p.l.len() || self.ch.iter().chain(&self.live).any(|c| c.p.playing)) { if let Some((old, _)) = self.demo.take() { let _ = self.sh.trash.push(old); } self.sh.demo.store(false, Relaxed); }
             let (pads, own) = (&self.pads, &self.own); self.voices.retain(|v| v.at < match own.get(v.pad) { Some(Some(p)) => p.l.len(), _ => pads.get(v.pad).map_or(0, |p| p.len()) });
         }
         let now = self.sh.epoch.elapsed().as_secs_f64(); let decay = 0.9f64.powf(total as f64 / 512.0);
@@ -251,6 +256,11 @@ mod tests {
     #[test] fn effects_are_audible_and_stable() { for (k, name) in FxKind::ALL { let (s, mut m) = rig(); s.send(Cmd::Load(0, track(120.0, 60.0, 440.0), 120.0, 0.0)); s.send(Cmd::Play(0, true)); let dry = run(&mut m, 2.0).0; let (s2, mut m2) = rig(); s2.send(Cmd::Load(0, track(120.0, 60.0, 440.0), 120.0, 0.0)); s2.send(Cmd::Fx(0, FxSet { kind: k, on: true, amt: 1.0, beats: 0.5 })); s2.send(Cmd::Play(0, true)); let wet = run(&mut m2, 2.0).0;
         let d = dry.iter().zip(&wet).map(|(a, b)| (a[0] - b[0]).abs()).sum::<f32>() / dry.len() as f32; assert!(d > 0.01, "{name}: {d}"); let long = run(&mut m2, 20.0).0; assert!(long.iter().all(|x| x[0].is_finite() && x[0].abs() <= 1.0), "{name}"); } }
     #[test] fn un_pad_acepta_otro_sonido() { let (s, mut m) = rig(); s.send(Cmd::Pad(30)); assert!(rms(&run(&mut m, 0.3).0) < 1e-6, "vacío no suena"); let own = track(120.0, 1.0, 440.0); s.send(Cmd::PadSet(30, Some(own.clone()))); s.send(Cmd::PadSet(0, Some(own.clone()))); s.send(Cmd::Pad(30)); assert!(rms(&run(&mut m, 0.5).0) > 0.02); s.send(Cmd::PadSet(30, None)); run(&mut m, 0.1); assert!(rms(&run(&mut m, 0.3).0) < 1e-4, "al quitarlo calla"); assert!(s.trash.pop().is_some(), "lo viejo no se libera en el hilo de audio"); s.send(Cmd::Pad(0)); assert!(rms(&run(&mut m, 0.5).0) > 0.02); s.send(Cmd::PadSet(0, None)); s.send(Cmd::Pad(0)); assert!(rms(&run(&mut m, 0.3).0) > 0.004, "vuelve el original"); }
+    #[test] fn la_muestra_de_un_efecto_no_se_cuela() {
+        let (s, mut m) = rig(); let l = [(FxKind::Echo, 0.7), (FxKind::Reverb, 0.5)]; let d = Arc::new(crate::dsp::demo(&l, SR as f32)); let dry = crate::dsp::demo(&[], SR as f32); assert_eq!(d.l.len(), dry.l.len()); assert!(d.l.iter().all(|x| x.abs() <= 1.0) && d.l.iter().zip(&dry.l).any(|(a, b)| (a - b).abs() > 0.05));
+        s.send(Cmd::Demo(Some(d.clone()))); assert!(rms(&run(&mut m, 1.0).0) > 0.02); assert!(s.demo.load(Relaxed)); s.send(Cmd::Demo(None)); run(&mut m, 0.2); assert!(rms(&run(&mut m, 0.2).0) < 1e-4 && !s.demo.load(Relaxed));
+        s.send(Cmd::Demo(Some(d.clone()))); run(&mut m, 9.0); assert!(!s.demo.load(Relaxed), "acaba sola"); s.send(Cmd::Demo(Some(d))); s.send(Cmd::Load(0, track(120.0, 5.0, 440.0), 120.0, 0.0)); s.send(Cmd::Play(0, true)); run(&mut m, 0.1); assert!(!s.demo.load(Relaxed), "calla si suena un plato");
+    }
     #[test] fn sampler_plays_and_stops() { let (s, mut m) = rig(); for i in crate::dsp::BLOCKS.iter().flat_map(|b| b * 8..b * 8 + 8) { s.send(Cmd::Pad(i)); assert!(rms(&run(&mut m, 1.5).0) > 0.004, "pad {i}"); s.send(Cmd::StopPads); run(&mut m, 0.2); } }
     #[test] fn sandbox_never_reaches_the_master() {
         let go = |test: bool| { let (s, mut m) = rig(); for d in 0..2 { s.send(Cmd::Load(d, track(120.0, 60.0, 300.0 + 200.0 * d as f64), 120.0, 0.0)); } s.send(Cmd::Play(0, true)); run(&mut m, 1.0); if test { s.send(Cmd::Sandbox(true)); let (_, c) = run(&mut m, 0.2); assert!(rms(&c) > 0.05, "el ensayo se oye en audífonos"); for c in [Cmd::Cross(1.0), Cmd::Play(1, true), Cmd::Eq(0, 0, 0.0), Cmd::Pitch(0, 0.3), Cmd::Master(0.2), Cmd::Pad(0), Cmd::Load(0, track(90.0, 9.0, 100.0), 90.0, 0.0)] { s.send(c); } } else { run(&mut m, 0.2); } let a = run(&mut m, 2.0).0; if test { assert!(s.live[0].playing.load(Relaxed) && !s.live[1].playing.load(Relaxed) && s.deck[1].playing.load(Relaxed)); s.send(Cmd::Sandbox(false)); s.send(Cmd::Cross(0.5)); } let b = run(&mut m, 1.0).0; (a, b, s.deck[0].pos.get()) };

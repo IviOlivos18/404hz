@@ -112,7 +112,13 @@ type Uniforms = [Option<glow::UniformLocation>; 11];
 const NAMES: [&str; 11] = ["tex", "tex2", "tex3", "amt", "time", "beat", "level", "k", "res", "tint", "spec"];
 pub struct Gpu { gl: std::sync::Arc<glow::Context>, head: String, vao: glow::VertexArray, progs: HashMap<String, (glow::Program, Uniforms)>, film: [[glow::Texture; 3]; 2], seen: [Option<(i64, usize)>; 2], src: [Target; 2], ping: Target, pong: Target, prev: Target, black: Target, screen: Target, /// Plato A, plato B y salida.
     pub ids: [egui::TextureId; 3], /// Programas que esta tarjeta no pudo preparar.
-    pub bad: Vec<String>, warm: usize }
+    pub bad: Vec<String>, warm: usize, /// Una foto de cada visual para la Tienda, y la muestra de un efecto con su imagen de partida.
+    shots: HashMap<&'static str, egui::TextureId>, peek: Option<([Target; 3], [egui::TextureId; 2])> }
+const SMALL: (i32, i32) = (400, 225);
+/// Imagen de muestra para probar efectos: un atardecer entre montañas.
+const SCENE: &str = "vec3 c=mix(vec3(1.,.5,.28),vec3(.16,.2,.52),smoothstep(.32,1.,p.y));vec2 q=(p-vec2(.62,.56))*vec2(1.777,1.);float r=length(q);c+=vec3(1.,.55,.2)*.05/(r+.1);c=mix(vec3(1.,.95,.72),c,smoothstep(.115,.12,r));for(int i=0;i<3;i++){float f=float(i);float h=.47-.13*f+.06*sin(p.x*(5.+3.*f)+f*2.+1.)+.025*sin(p.x*(17.+f*6.)+f);vec3 m=mix(vec3(.62,.28,.42),vec3(.06,.09,.2),f*.5);c=mix(m,c,smoothstep(h-.003,h+.003,p.y));}vec2 g=p*vec2(60.,34.);if(p.y<.16&&hash(floor(g))>.8&&length(fract(g)-.5)<.28)c=vec3(1.,.82,.4);return c;";
+/// Música inventada: con ella salen las muestras aunque no suene nada.
+fn sample(time: f32, tint: [f32; 3]) -> Mood { let beat = (time * 2.0).fract(); let mut spec = [0.0; BANDS]; for (i, v) in spec.iter_mut().enumerate() { let x = i as f32 / BANDS as f32; *v = (0.85 * (1.0 - x * 0.75) * (0.55 + 0.45 * (i as f32 * 0.9 + time * 3.0).sin().abs()) * (1.0 - beat * 0.25)).clamp(0.0, 1.0); } Mood { spec, time, beat, level: 0.55, tint } }
 impl Gpu {
     pub fn new(frame: &mut eframe::Frame) -> Result<Self, String> {
         let gl = frame.gl().ok_or("este equipo no ofrece OpenGL")?.clone(); let v = gl.version().clone(); if v.major < 3 { return Err("hace falta OpenGL 3 o más nuevo".into()); }
@@ -121,8 +127,8 @@ impl Gpu {
         unsafe {
             let vao = gl.create_vertex_array()?; let film = [[texture(&gl)?, texture(&gl)?, texture(&gl)?], [texture(&gl)?, texture(&gl)?, texture(&gl)?]];
             for t in &film { for (i, t) in t.iter().enumerate() { let (w, h) = plane(i); gl.bind_texture(glow::TEXTURE_2D, Some(*t)); gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, w, h, 0, glow::RED, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None)); } }
-            let black = target(&gl)?; let (src, ping, pong, prev, screen) = ([target(&gl)?, target(&gl)?], target(&gl)?, target(&gl)?, target(&gl)?, target(&gl)?); gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            let ids = [src[0].t, src[1].t, screen.t].map(|t| frame.register_native_glow_texture(t)); let mut g = Self { gl, head, vao, progs: HashMap::new(), film, seen: [None; 2], src, ping, pong, prev, black, screen, ids, bad: vec![], warm: 0 }; g.program(COPY)?; Ok(g)
+            let black = target(&gl, W as i32, H as i32)?; let (src, ping, pong, prev, screen) = ([target(&gl, W as i32, H as i32)?, target(&gl, W as i32, H as i32)?], target(&gl, W as i32, H as i32)?, target(&gl, W as i32, H as i32)?, target(&gl, W as i32, H as i32)?, target(&gl, W as i32, H as i32)?); gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            let ids = [src[0].t, src[1].t, screen.t].map(|t| frame.register_native_glow_texture(t)); let mut g = Self { gl, head, vao, progs: HashMap::new(), film, seen: [None; 2], src, ping, pong, prev, black, screen, ids, bad: vec![], warm: 0, shots: HashMap::new(), peek: None }; g.program(COPY)?; Ok(g)
         }
     }
     unsafe fn program(&mut self, body: &str) -> Result<(glow::Program, Uniforms), String> {
@@ -138,6 +144,27 @@ impl Gpu {
     unsafe fn prepare(&mut self) { let all = EFFECTS.iter().chain(&VISUALS).chain(&TRANSITIONS).copied().chain(SHOW.iter().chain(&MORE).map(|m| (m.0, m.2))); if let Some((n, b)) = all.into_iter().nth(self.warm) { self.warm += 1; if let Err(e) = unsafe { self.program(b) } { eprintln!("vídeo: {n}: {e}"); self.bad.push(n.into()); } } }
     /// Comprueba un efecto que trae el usuario antes de aceptarlo.
     pub fn test(&mut self, body: &str) -> Result<(), String> { /* SAFETY: como en `render`. */ unsafe { self.program(body).map(|_| ()) } }
+    /// La imagen de un visual, si ya se hizo.
+    pub fn shot(&self, name: &str) -> Option<egui::TextureId> { self.shots.get(name).copied() }
+    /// La imagen de muestra, sin y con el efecto.
+    pub fn peeked(&self) -> Option<[egui::TextureId; 2]> { self.peek.as_ref().map(|p| p.1) }
+    /// Deja el dibujo listo para pintar en pequeño, y después como lo espera egui.
+    fn small<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        // SAFETY: como en `render`.
+        unsafe { let gl = self.gl.clone(); for c in [glow::BLEND, glow::SCISSOR_TEST, glow::DEPTH_TEST, glow::CULL_FACE] { gl.disable(c); } gl.color_mask(true, true, true, true); gl.bind_vertex_array(Some(self.vao)); gl.viewport(0, 0, SMALL.0, SMALL.1); let r = f(self); gl.bind_vertex_array(None); gl.use_program(None); gl.bind_framebuffer(glow::FRAMEBUFFER, None); for i in (0..3).rev() { gl.active_texture(glow::TEXTURE0 + i); gl.bind_texture(glow::TEXTURE_2D, None); } r }
+    }
+    /// Hace la foto que falte, una por cuadro para no trabar la ventana. Dice si quedan más.
+    pub fn shoot(&mut self, frame: &mut eframe::Frame, tint: [f32; 3]) -> bool {
+        let Some(m) = SHOW.iter().find(|m| !self.shots.contains_key(m.0) && !self.bad.iter().any(|b| b == m.0)) else { return false };
+        // Unos cuadros seguidos, porque algunos dejan rastro.
+        let r = self.small(|g| unsafe { let mut t = [target(&g.gl, SMALL.0, SMALL.1)?, target(&g.gl, SMALL.0, SMALL.1)?]; g.gl.viewport(0, 0, SMALL.0, SMALL.1); for i in 0..40 { g.pass(m.2, t[0], [g.black.t, t[1].t, g.black.t], sample(5.0 + i as f32 / 30.0, tint), 1.0, 0.0)?; t.swap(0, 1); } g.gl.delete_framebuffer(t[0].f); g.gl.delete_texture(t[0].t); g.gl.delete_framebuffer(t[1].f); Ok(t[1].t) });
+        match r { Ok(t) => { self.shots.insert(m.0, frame.register_native_glow_texture(t)); } Err(e) => { eprintln!("vídeo: {}: {e}", m.0); self.bad.push(m.0.into()); } } true
+    }
+    /// Pinta la imagen de muestra con un efecto encima.
+    pub fn try_on(&mut self, frame: &mut eframe::Frame, body: &str, time: f32, tint: [f32; 3]) -> Result<(), String> {
+        if self.peek.is_none() { let t = self.small(|g| unsafe { Ok([target(&g.gl, SMALL.0, SMALL.1)?, target(&g.gl, SMALL.0, SMALL.1)?, target(&g.gl, SMALL.0, SMALL.1)?]) })?; let ids = [t[0].t, t[1].t].map(|t| frame.register_native_glow_texture(t)); self.peek = Some((t, ids)); }
+        let [base, out, last] = self.peek.as_ref().unwrap().0; let m = sample(time, tint); self.small(|g| unsafe { g.pass(SCENE, base, [g.black.t; 3], m, 0.0, 0.0)?; g.pass(body, out, [base.t, last.t, g.black.t], m, 0.6, 0.0)?; g.pass(COPY, last, [out.t; 3], m, 0.0, 0.0) })
+    }
     pub fn warmed(&self) -> usize { self.warm }
     unsafe fn pass(&mut self, body: &str, out: Target, tex: [glow::Texture; 3], m: Mood, amt: f32, k: f32) -> Result<(), String> { unsafe {
         let (p, u) = self.program(body)?; let gl = &self.gl; gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out.f)); gl.use_program(Some(p));
@@ -170,7 +197,7 @@ impl Gpu {
 }
 fn plane(i: usize) -> (i32, i32) { if i == 0 { (W as i32, H as i32) } else { (W as i32 / 2, H as i32 / 2) } }
 unsafe fn texture(gl: &glow::Context) -> Result<glow::Texture, String> { unsafe { let t = gl.create_texture()?; gl.bind_texture(glow::TEXTURE_2D, Some(t)); for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32); } Ok(t) } }
-unsafe fn target(gl: &glow::Context) -> Result<Target, String> { unsafe {
-    let t = texture(gl)?; gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, W as i32, H as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None)); let f = gl.create_framebuffer()?; gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f)); gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
+unsafe fn target(gl: &glow::Context, w: i32, h: i32) -> Result<Target, String> { unsafe {
+    let t = texture(gl)?; gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None)); let f = gl.create_framebuffer()?; gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f)); gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
     if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE { return Err("la tarjeta gráfica no admite el vídeo".into()); } gl.clear_color(0.0, 0.0, 0.0, 1.0); gl.clear(glow::COLOR_BUFFER_BIT); Ok(Target { t, f })
 } }

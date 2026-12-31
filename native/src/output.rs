@@ -24,6 +24,10 @@ pub fn preset(mode: u8, card: Option<String>) -> Vec<Route> {
     let l: &[(u8, u8)] = match mode { 1 => &[(MASTER, 0), (CUE, 1)], 2 => &[(MASTER, MONO), (CUE, MONO + 1)], 3 => &[(DECK_A, 0), (DECK_A + 1, 1)], _ => &[(MASTER, 0)] };
     l.iter().map(|(s, t)| Route { src: *s, card: card.clone(), to: *t }).collect()
 }
+/// A qué conexión se parece un reparto, aunque cada señal salga por una tarjeta distinta.
+pub fn shape(l: &[Route]) -> Option<usize> {
+    let mut s: Vec<u8> = l.iter().map(|r| r.src).collect(); s.sort_unstable(); match s[..] { [MASTER] => Some(0), [MASTER, CUE] => Some(if l.iter().all(|r| r.to >= MONO) { 2 } else { 1 }), [a, b] if a == DECK_A && b == DECK_A + 1 => Some(3), _ => None }
+}
 pub fn to_name(to: u8) -> String { if to >= MONO { format!("Solo {}", to - MONO + 1) } else { format!("{} y {}", to * 2 + 1, to * 2 + 2) } }
 
 type Frame = [S; 4];
